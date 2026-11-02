@@ -180,6 +180,7 @@ export default class Projects extends View {
         const rowAgents = ags.filter((a) => ids.has(a.space));
         return {
           ...c, main: i === 0,
+          spaceIds: [...ids],
           space: mine.find((s) => s.active) ?? mine[0] ?? null,
           active: mine.some((s) => s.active),
           agents: rowAgents,
@@ -286,7 +287,11 @@ export default class Projects extends View {
       .child(h_flex().id(`p-${p.id}`).h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
         .hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.fold(p.id, cx))
-        .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: { id: p.id, main: p.main, name: p.name, on: p.on } }, readFolders().folders.length + 3)))
+        .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
+          id: p.id, main: p.main, name: p.name, on: p.on,
+          spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
+          agents: p.rows.reduce((n, r) => n + r.agents.length, 0),
+        } }, readFolders().folders.length + 4)))
         .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
         .child(this.tile(p, t))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.on ? `${p.name} · ${p.on}` : p.name))

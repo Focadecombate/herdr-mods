@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, shared, setShared, home } from "herdr";
+import { props, closeOverlay, theme, shared, setShared, home, run } from "herdr";
 
 const FOLDERS = "projects.folders";
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -23,7 +23,8 @@ export default class ProjectsMenu extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.asking = null; // { label, value, done(text) } while a name is typed
+    this.asking = null; // { label } while a name is typed
+    this.confirming = null; // the project a Remove waits to be confirmed for
     if (props()?.kind === "new") this.ask(cx, "New folder: a name, or a path like ~/projects/acme to collect its projects", "", (text) => this.create(text));
   }
 
@@ -99,9 +100,33 @@ export default class ProjectsMenu extends View {
         proj.id in s.of || s.folders.some((f) => f.path && !proj.on && (proj.main + "/").startsWith(f.path + "/"))
           ? this.item("out", "Take out of its folder", () => { const n = read(); n.of[proj.id] = null; write(n); this.close(); }, { icon: "minus" })
           : null,
+        this.item("remove", "Remove project…", (cx) => { this.confirming = proj; cx.notify(); }, { icon: "x", danger: true }),
       ].filter(Boolean);
     }
     return [];
+  }
+
+  // Remove: close the project's spaces (their agents stop) and forget its folder.
+  // Files, branches and worktrees stay; reopening a space brings the project back.
+  remove(proj) {
+    for (const id of proj.spaces ?? []) run("space.close", { id, confirmed: true });
+    const n = read(); delete n.of[proj.id]; write(n);
+    this.close();
+  }
+
+  renderConfirm(root, t) {
+    const proj = this.confirming;
+    const n = proj.spaces?.length ?? 0, a = proj.agents ?? 0;
+    const button = (id, label, bg, fg, action) => div().id(id).h(28).px(12).flex().items_center().rounded(6).cursor_pointer()
+      .bg(bg).text_color(fg).hover((s) => s.bg(t.hover)).on_click(action).child(label);
+    return root.p(12).gap(8)
+      .child(div().font_semibold().text_color(t.foreground).child(`Remove ${proj.name}?`))
+      .child(div().text_size(11.5).text_color(t.muted).child(
+        `Closes its ${n} open space${n === 1 ? "" : "s"}${a ? `; ${a} agent${a === 1 ? "" : "s"} in them stop` : ""}. ` +
+        "Files, branches and worktrees stay."))
+      .child(h_flex().gap(6).justify_end()
+        .child(button("cancel", "Cancel", t.raised, t.foreground, () => this.close()))
+        .child(button("confirm", "Remove", t.blocked, t.background, () => this.remove(proj))));
   }
 
   render() {
@@ -115,6 +140,7 @@ export default class ProjectsMenu extends View {
         .child(Input.new(this.input).h(30).px(8).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background).text_color(t.foreground))
         .child(div().text_size(11).text_color(t.dim).child("↵ save · esc cancel"));
     }
+    if (this.confirming) return this.renderConfirm(root, t);
     return root.children(this.items());
   }
 }
