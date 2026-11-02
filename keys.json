@@ -2,7 +2,8 @@
   "global": {
     "alt-n": "mod.open:agent-worktree",
     "alt-a": "projects.automations",
-    "alt-g": "mod.open:jump"
+    "alt-g": "mod.open:jump",
+    "alt-o": "mod.open:overview"
   },
   "terminal": {
     "shift-enter": "send:\u001b\r"

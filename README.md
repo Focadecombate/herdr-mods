@@ -9,7 +9,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `projects` | Sidebar tree: (folders →) projects → worktrees → agents. Status per worktree and agent, uncommitted `+ins −del`, PR number, state and CI from `gh` (click to open). Quiet agents fade. Collapses to a rail with the sidebar. Also names tabs after their work (`autotitle.js`): `Esteira › FOC-149 › Weekly CI digests`. |
 | `projects-menu` | The popup for the Projects tree's folders: right-click a project to move it into a folder (or make one) or remove it (closes its spaces; files stay), right-click a folder to rename or delete it, or the folder button in the header for a new one. A folder named with a path (`~/projects/acme`) collects every project under it. |
 | `jump` | **Alt+G**: search every worktree and agent on every machine; agents waiting on you first. Enter switches to it, or opens a space. |
-| `overview` | The pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
+| `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
