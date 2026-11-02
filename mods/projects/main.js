@@ -9,7 +9,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
+import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify, home } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 import { readFolders, folderOf, FOLDERS } from "./folders.js";
 
@@ -105,6 +105,39 @@ async function pullRequests(main, on) {
 
 const KNOWN = "projects.known";
 
+// Adds projects and folders from a file, for moving projects in from another tool:
+//   { projects: [{ on, main, folder? }], folders: [{ name, path? }] }
+// `folder` is a folder name; folders are matched by name and made when missing.
+async function importProjects() {
+  const file = `${home()}/.config/herdr-app/projects-import.json`;
+  const r = await exec("cat", [file]);
+  if (r.code !== 0) { notify(`Nothing to import: ${file} not found`); return; }
+  const data = JSON.parse(r.stdout);
+  const state = readFolders();
+  const folders = [...state.folders];
+  const of = { ...state.of };
+  const byName = (name) => folders.find((f) => f.name.toLowerCase() === name.toLowerCase());
+  for (const f of data.folders ?? []) {
+    if (!byName(f.name)) folders.push({ id: `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: f.name, path: f.path ?? null });
+  }
+  const known = { ...(shared(KNOWN) ?? {}) };
+  for (const p of data.projects ?? []) {
+    const on = p.on || null;
+    const k = key(on, p.main);
+    known[k] = { on, main: p.main, name: p.main.split("/").pop() };
+    if (p.folder) {
+      let f = byName(p.folder);
+      if (!f) { f = { id: `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: p.folder, path: null }; folders.push(f); }
+      of[k] = f.id;
+    }
+  }
+  setShared(FOLDERS, { folders, of });
+  setShared(KNOWN, known);
+  await exec("rm", ["-f", file]);
+  setShared("projects.changed", Date.now());
+  notify(`Imported ${(data.projects ?? []).length} projects`);
+}
+
 export default class Projects extends View {
   init(_props, cx) {
     this.repos = {}; // key(on, place) -> { main, name } | null
@@ -116,7 +149,14 @@ export default class Projects extends View {
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
     this.titles = new AutoTitle();
     // keys.json: "alt-a": "projects.automations".
-    cx.spawn(async () => { for (;;) { if ((await nextCommand()) === "automations") toggleAutomations(); } });
+    // "projects.import": merge ~/.config/herdr-app/projects-import.json, then delete it.
+    cx.spawn(async () => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "automations") toggleAutomations();
+        if (c === "import") await importProjects().catch((e) => notify(`Import failed: ${e?.message ?? e}`));
+      }
+    });
     cx.timer.every(3000, (cx) => {
       if (this.titling) return;
       this.titling = true;
