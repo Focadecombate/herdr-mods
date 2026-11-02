@@ -1,0 +1,8 @@
+{
+  "global": {
+    "alt-n": "mod.open:agent-worktree"
+  },
+  "terminal": {
+    "shift-enter": "send:\u001b\r"
+  }
+}

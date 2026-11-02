@@ -1,0 +1,305 @@
+// Projects -> worktrees -> agents, as Orca groups them. A project is a git repo (its
+// main checkout); under it every checkout `git worktree list` knows, with its PR and CI
+// (from `gh`), its uncommitted +ins −del, and under it the agents of the spaces showing it.
+// Spaces outside git go under "Other". Click a worktree to show it (a space is made for
+// one without), a PR to open it in the browser, an agent to focus it, a project to fold
+// it; + starts an agent in a new worktree of that project (the agent-worktree dialog).
+
+import { View, div, svg, image } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { spaces, panes, agents, exec, run, theme, openOverlay, layout } from "herdr";
+import { AutoTitle } from "./autotitle.js";
+
+const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
+const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
+const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
+const key = (on, path) => `${on ?? ""}\u0000${path}`;
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+// The sidebar's rail goes by its width, as in the shipped mods (the toggle shrinks it to 44px).
+const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const worst = (statuses) => statuses.reduce((w, s) => ((RANK[s] ?? 4) < (RANK[w] ?? 4) ? s : w), null);
+
+// Where a space is now: its first terminal's live folder, else where it was made.
+function place(s) {
+  const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+  return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
+}
+
+async function git(cwd, args, on) {
+  const r = await exec("git", ["--no-optional-locks", ...args], { cwd, on });
+  return r.code === 0 ? (r.stdout ?? "").trim() : null;
+}
+
+// The repo a folder is in: { main, name }, or null outside git.
+async function repoOf(folder, on) {
+  const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
+  if (!common) return null;
+  const main = common.endsWith("/.git") ? common.slice(0, -5) : common;
+  return { main, name: main.split("/").pop() };
+}
+
+// Its checkouts, the main one first: [{ path, branch }].
+async function checkouts(main, on) {
+  const out = await git(main, ["worktree", "list", "--porcelain"], on);
+  if (!out) return [{ path: main, branch: null }];
+  return out.split(/\n\n+/).map((block) => {
+    const lines = block.split("\n");
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+    if (!path || lines.some((l) => l === "bare" || l.startsWith("prunable"))) return null;
+    const branch = lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? "detached";
+    return { path, branch };
+  }).filter(Boolean);
+}
+
+async function diffstat(path, on) {
+  const s = (await git(path, ["diff", "--shortstat", "HEAD"], on)) ?? "";
+  const n = (re) => Number(s.match(re)?.[1] ?? 0);
+  return { ins: n(/(\d+) insertion/), del: n(/(\d+) deletion/) };
+}
+
+// One check rollup as pass | fail | pending | null (no checks).
+function ci(rollup) {
+  if (!rollup?.length) return null;
+  const FAIL = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"];
+  const WAIT = ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];
+  if (rollup.some((c) => FAIL.includes(c.conclusion) || FAIL.includes(c.state))) return "fail";
+  if (rollup.some((c) => WAIT.includes(c.status) || WAIT.includes(c.state) || (c.status && c.status !== "COMPLETED" && !c.conclusion))) return "pending";
+  return "pass";
+}
+
+// The repo's PRs by head branch (an open one wins, then the newest): branch -> PR.
+async function pullRequests(main, on) {
+  const r = await exec("gh", ["pr", "list", "--state", "all", "--limit", "100", "--json", "number,state,isDraft,headRefName,title,url,statusCheckRollup"], { cwd: main, on });
+  if (r.code !== 0) return {};
+  const byBranch = {};
+  for (const pr of JSON.parse(r.stdout || "[]")) {
+    const had = byBranch[pr.headRefName];
+    if (had && (had.state === "OPEN" || had.number > pr.number)) continue;
+    byBranch[pr.headRefName] = { number: pr.number, state: pr.isDraft ? "DRAFT" : pr.state, title: pr.title, url: pr.url, ci: ci(pr.statusCheckRollup) };
+  }
+  return byBranch;
+}
+
+export default class Projects extends View {
+  init(_props, cx) {
+    this.repos = {}; // key(on, place) -> { main, name } | null
+    this.trees = {}; // key(on, main) -> { on, main, name, checkouts: [{ path, branch, ins, del }] }
+    this.prs = {};   // key(on, main) -> branch -> PR
+    this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
+    cx.timer.every(10000, (cx) => this.refresh(cx));
+    cx.timer.every(60000, (cx) => this.refreshPRs(cx));
+    // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
+    this.titles = new AutoTitle();
+    cx.timer.every(3000, (cx) => {
+      if (this.titling) return;
+      this.titling = true;
+      cx.spawn(async () => { try { await this.titles.run(); } catch {} finally { this.titling = false; } });
+    });
+    this.refresh(cx, true);
+  }
+
+  refresh(cx, withPRs = false) {
+    if (this.busy) return;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const repos = {};
+        for (const s of spaces()) {
+          const at = place(s);
+          if (!at) continue;
+          const k = key(s.machine, at);
+          repos[k] = k in this.repos ? this.repos[k] : await repoOf(at, s.machine).catch(() => null);
+        }
+        const trees = {};
+        for (const [k, r] of Object.entries(repos)) {
+          if (!r) continue;
+          const on = k.split("\u0000")[0] || null;
+          const tk = key(on, r.main);
+          if (trees[tk]) continue;
+          const list = await checkouts(r.main, on);
+          for (const c of list) Object.assign(c, await diffstat(c.path, on));
+          trees[tk] = { on, main: r.main, name: r.name, checkouts: list };
+        }
+        const fresh = Object.keys(trees).some((k) => !(k in this.prs));
+        this.repos = repos;
+        this.trees = trees;
+        if (withPRs || fresh) this.refreshPRs(cx);
+      } finally { this.busy = false; }
+      cx.notify();
+    });
+  }
+
+  refreshPRs(cx) {
+    cx.spawn(async (cx) => {
+      const prs = {};
+      for (const [k, tr] of Object.entries(this.trees)) prs[k] = await pullRequests(tr.main, tr.on).catch(() => ({}));
+      this.prs = prs;
+      cx.notify();
+    });
+  }
+
+  // The live tree: projects, each checkout with its spaces' agents and its PR.
+  model() {
+    const all = spaces();
+    const ags = agents();
+    const used = new Set();
+    const projects = Object.entries(this.trees).map(([k, tr]) => {
+      const rows = tr.checkouts.map((c, i) => {
+        // The spaces showing this checkout: their place is in it and in no deeper checkout.
+        const mine = all.filter((s) => (s.machine ?? null) === tr.on && (() => {
+          const at = place(s);
+          return at && inside(at, c.path) && !tr.checkouts.some((o) => o.path.length > c.path.length && inside(at, o.path));
+        })());
+        mine.forEach((s) => used.add(s.id));
+        const ids = new Set(mine.map((s) => s.id));
+        const rowAgents = ags.filter((a) => ids.has(a.space));
+        return {
+          ...c, main: i === 0,
+          space: mine.find((s) => s.active) ?? mine[0] ?? null,
+          active: mine.some((s) => s.active),
+          agents: rowAgents,
+          status: worst(rowAgents.map((a) => a.status)),
+          pr: i === 0 ? null : (this.prs[k] ?? {})[c.branch] ?? null,
+        };
+      });
+      // Main first, then the ones with a space, then the rest; each by attention.
+      rows.sort((a, b) => b.main - a.main || Boolean(b.space) - Boolean(a.space) || (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4));
+      return { ...tr, id: k, rows };
+    });
+    const other = all.filter((s) => !used.has(s.id)).map((s) => {
+      const rowAgents = ags.filter((a) => a.space === s.id);
+      return { path: place(s) ?? "", branch: s.name, space: s, active: s.active, agents: rowAgents, status: worst(rowAgents.map((a) => a.status)), pr: null };
+    });
+    if (other.length) projects.push({ id: "other", on: null, main: "", name: "Other", rows: other, other: true });
+    const rank = (p) => Math.min(...p.rows.map((r) => RANK[r.status] ?? 4), 4);
+    return projects.sort((a, b) => (a.other - b.other) || rank(a) - rank(b) || a.name.localeCompare(b.name));
+  }
+
+  fold(id, cx) {
+    this.folded[id] = !this.folded[id];
+    localStorage.setItem("folded", JSON.stringify(this.folded));
+    cx.notify();
+  }
+
+  // --- pieces ---------------------------------------------------------------
+
+  statusIcon(status, t, fallback) {
+    if (status === "working") return svg(ICON("spinner")).size(12).flex_none().text_color(t.working).spin(900);
+    if (status === "blocked") return div().size(8).mx(2).flex_none().rounded(4).bg(t.blocked);
+    if (status === "done") return svg(ICON("check")).size(12).flex_none().text_color(t.done);
+    return fallback;
+  }
+
+  tile(p, t) {
+    const colors = [t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi3, t.ansi1];
+    const hue = colors[[...p.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % colors.length];
+    return div().size(18).flex_none().rounded(5).bg(p.other ? t.raised : hue).flex().items_center().justify_center()
+      .text_size(10.5).font_semibold().text_color(p.other ? t.muted : t.background).child(p.name.slice(0, 1).toUpperCase());
+  }
+
+  prChip(pr, on, t) {
+    const color = { OPEN: t.ansi2, DRAFT: t.dim, MERGED: t.ansi5, CLOSED: t.ansi1 }[pr.state] ?? t.dim;
+    const check =
+      pr.ci === "pass" ? svg(ICON("check")).size(10).text_color(t.ansi2)
+      : pr.ci === "fail" ? svg(ICON("x")).size(10).text_color(t.ansi1)
+      : pr.ci === "pending" ? svg(ICON("spinner")).size(10).text_color(t.ansi3).spin(1200)
+      : null;
+    return h_flex().id(`pr-${pr.number}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4).cursor_pointer()
+      .bg(t.raised).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); if (!on) exec("xdg-open", [pr.url]); })
+      .child(svg("mods/projects/pr.svg").size(10).text_color(color))
+      .child(div().text_color(color).child(`#${pr.number}`))
+      .when(Boolean(check), (el) => el.child(check));
+  }
+
+  agentRow(a, t) {
+    const p = a.program ?? {};
+    const icon = p.icon
+      ? (p.tint ? svg(p.icon).size(12).flex_none().text_color(t.muted) : image(p.icon).w(12).h(12).flex_none())
+      : svg(ICON("terminal")).size(12).flex_none().text_color(t.dim);
+    const note = { blocked: ["needs you", t.blocked], done: ["done", t.done] }[a.status];
+    // Quiet agents fade (after herdr-radar): idle 30m dims the name, 2h dims the row.
+    const tab = spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === a.tab);
+    const quiet = a.status === "idle" && tab?.changed_at ? (Date.now() - tab.changed_at) / 60000 : 0;
+    const nameColor = quiet > 120 ? t.dim : quiet > 30 ? t.muted : t.foreground;
+    return h_flex().id(`a-${a.address}`).h(24).pl(36).pr(8).gap(7).items_center().rounded(6).cursor_pointer()
+      .when(a.focused, (el) => el.bg(t.selected)).hover((el) => el.bg(t.hover))
+      .on_click(() => run("agent.focus", { terminal: a.address }))
+      .child(this.statusIcon(a.status, t, icon))
+      .child(div().flex_none().text_color(nameColor).child(p.name ?? a.app ?? "agent"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(quiet > 120 ? t.border : t.dim).child(a.title || a.tab_name))
+      .when(quiet > 30, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(quiet > 1440 ? `${Math.floor(quiet / 1440)}d` : quiet > 60 ? `${Math.floor(quiet / 60)}h` : `${Math.floor(quiet)}m`)))
+      .when(Boolean(note), (el) => el.child(div().flex_none().text_size(10.5).text_color(note[1]).child(note[0])));
+  }
+
+  worktreeRow(p, r, i, t) {
+    const lead = this.statusIcon(r.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(r.space ? t.muted : t.dim));
+    const sub = r.pr ? r.pr.title : r.main ? "main checkout" : r.space ? null : "no space · click to open";
+    return v_flex()
+      .child(v_flex().id(`w-${p.id}-${i}`).py(4).pr(8).gap(2).rounded(7).cursor_pointer()
+        // The active one gets a 2px accent bar; the others pad the same 2px so text lines up.
+        .when(r.active, (el) => el.pl(12).border_l(2).border_color(t.accent).bg(t.selected))
+        .when(!r.active, (el) => el.pl(14))
+        .hover((el) => el.bg(t.hover))
+        .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: p.on }))
+        .child(h_flex().h(20).gap(7).items_center()
+          .child(lead)
+          .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
+          .when(Boolean(r.ins || r.del), (el) => el.child(h_flex().flex_none().gap(4).text_size(11)
+            .child(div().text_color(t.ansi2).child(`+${r.ins}`))
+            .child(div().text_color(t.ansi1).child(`−${r.del}`)))))
+        .when(Boolean(r.pr || sub), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
+          .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, p.on, t)))
+          .when(Boolean(sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))))))
+      .children(r.agents.map((a) => this.agentRow(a, t)));
+  }
+
+  project(p, t) {
+    const folded = this.folded[p.id];
+    const needs = p.rows.reduce((n, r) => n + r.agents.filter((a) => a.status === "blocked").length, 0);
+    return v_flex().gap(1)
+      .child(h_flex().id(`p-${p.id}`).h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
+        .hover((el) => el.bg(t.hover))
+        .on_click((_e, cx) => this.fold(p.id, cx))
+        .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
+        .child(this.tile(p, t))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.on ? `${p.name} · ${p.on}` : p.name))
+        .when(needs > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.background).child(String(needs))))
+        .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(p.rows.length))))
+        .when(!p.other, (el) => el.child(div().id(`new-${p.id}`).flex_none().p(3).rounded(5).text_color(t.dim)
+          .hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 600, height: 440, props: { folder: p.main, machine: p.on } }); })
+          .child(svg(ICON("plus")).size(13)))))
+      .when(!folded, (el) => el.children(p.rows.map((r, i) => this.worktreeRow(p, r, i, t))));
+  }
+
+  // The rail: each project's tile, then one square per worktree with a space, showing its status.
+  rail(projects, t) {
+    return v_flex().id("projects").size_full().bg(t.chrome).pt(6).gap(6).items_center().overflow_y_scroll()
+      .children(projects.map((p) => v_flex().gap(3).items_center()
+        .child(this.tile(p, t))
+        .children(p.rows.filter((r) => r.space).map((r, i) =>
+          div().id(`rw-${p.id}-${i}`).size(28).flex().items_center().justify_center().rounded(7).cursor_pointer()
+            .when(r.active, (el) => el.bg(t.selected).border(1).border_color(t.accent))
+            .hover((el) => el.bg(t.hover))
+            .on_click(() => run("space.select", { id: r.space.id }))
+            .child(this.statusIcon(r.status, t, svg(ICON("git-branch")).size(13).text_color(r.active ? t.foreground : t.dim)))))));
+  }
+
+  render() {
+    const t = theme();
+    const projects = this.model();
+    if (narrow()) return this.rail(projects, t);
+    return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
+      .child(h_flex().h(30).px(8).items_center().text_size(11.5).text_color(t.dim).child("Projects"))
+      .children(projects.map((p) => this.project(p, t)))
+      .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
+  }
+}
