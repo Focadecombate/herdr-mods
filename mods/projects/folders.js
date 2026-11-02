@@ -12,7 +12,9 @@ const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
 
 export function readFolders() {
   const s = shared(FOLDERS);
-  return { folders: s?.folders ?? [], of: s?.of ?? {} };
+  // "" is a broken id from before ids stopped using NUL; ignore it.
+  const of = Object.fromEntries(Object.entries(s?.of ?? {}).filter(([k]) => k));
+  return { folders: s?.folders ?? [], of };
 }
 
 // The folder a project is in, or null. `p`: { id, main, on }.

@@ -9,14 +9,15 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand } from "herdr";
+import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
 import { AutoTitle } from "./autotitle.js";
-import { readFolders, folderOf } from "./folders.js";
+import { readFolders, folderOf, FOLDERS } from "./folders.js";
 
 const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
-const key = (on, path) => `${on ?? ""}\u0000${path}`;
+// A project or place id: "<machine>|<path>". Not NUL: shared state cuts strings at NUL.
+const key = (on, path) => `${on ?? ""}|${path}`;
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -137,7 +138,7 @@ export default class Projects extends View {
         const trees = {};
         for (const [k, r] of Object.entries(repos)) {
           if (!r) continue;
-          const on = k.split("\u0000")[0] || null;
+          const on = k.slice(0, k.indexOf("|")) || null;
           const tk = key(on, r.main);
           if (trees[tk]) continue;
           const list = await checkouts(r.main, on);
@@ -298,6 +299,20 @@ export default class Projects extends View {
       .when(!folded, (el) => el.children(p.rows.map((r, i) => this.worktreeRow(p, r, i, t))));
   }
 
+  // A folder's +: pick a repo on this computer, open a space in it, and file it here.
+  addToFolder(f, cx) {
+    cx.spawn(async (cx) => {
+      const dir = await pickFolder({ prompt: `Add a project to ${f.name}` });
+      if (!dir) return;
+      const repo = await repoOf(dir, null);
+      if (!repo) { notify({ title: "Not a git repository", body: dir, level: "warning" }); return; }
+      const s = readFolders();
+      setShared(FOLDERS, { folders: s.folders, of: { ...s.of, [key(null, repo.main)]: f.id } });
+      if (!spaces().some((sp) => !sp.machine && place(sp) && inside(place(sp), repo.main))) run("space.new", { folder: repo.main });
+      this.refresh(cx);
+    });
+  }
+
   folder(f, projects, t) {
     const id = `folder:${f.id}`;
     const folded = this.folded[id];
@@ -311,11 +326,15 @@ export default class Projects extends View {
         .child(svg(ICON("folder")).size(15).flex_none().text_color(t.accent))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(f.name))
         .when(needs > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.background).child(String(needs))))
-        .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(projects.length)))))
+        .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(projects.length))))
+        .child(div().id(`add-${f.id}`).flex_none().p(3).rounded(5).text_color(t.dim)
+          .hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.addToFolder(f, cx); })
+          .child(svg(ICON("plus")).size(13))))
       .when(!folded, (el) => el.child(v_flex().ml(12).pl(4).border_l(1).border_color(t.border).gap(6)
         .children(projects.map((p) => this.project(p, t)))
         .when(projects.length === 0, (el) => el.child(div().px(8).py(4).text_size(11.5).text_color(t.dim)
-          .child(f.path ? "No open projects here yet" : "Empty: right-click a project to move it here")))));
+          .child(f.path ? "No open projects here yet" : "Empty: + adds a project, or right-click one to move it here")))));
   }
 
   // The rail: each project's tile, then one square per worktree with a space, showing its status.
