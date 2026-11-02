@@ -17,12 +17,16 @@ export function readFolders() {
   return { folders: s?.folders ?? [], of };
 }
 
-// The folder a project is in, or null. `p`: { id, main, on }.
+// The folder a project is in, or null. `p`: { id, main, on, members? }; a project joined
+// across machines has one member per machine, and the first one placed by hand wins.
 export function folderOf(state, p) {
-  if (p.id in state.of) return state.folders.find((f) => f.id === state.of[p.id]) ?? null;
+  const members = p.members ?? [p];
+  for (const m of members) if (m.id in state.of) return state.folders.find((f) => f.id === state.of[m.id]) ?? null;
   let best = null;
-  for (const f of state.folders) {
-    if (f.path && !p.on && inside(p.main, f.path) && (!best || f.path.length > best.path.length)) best = f;
+  for (const m of members) {
+    for (const f of state.folders) {
+      if (f.path && !m.on && inside(m.main, f.path) && (!best || f.path.length > best.path.length)) best = f;
+    }
   }
   return best;
 }

@@ -51,7 +51,7 @@ export default class ProjectsMenu extends View {
     const path = isPath ? untilde(text) : null;
     const f = { id: newId(), name: isPath ? path.split("/").pop() : text, path };
     s.folders.push(f);
-    if (project) s.of[project.id] = f.id;
+    if (project) for (const id of project.ids ?? [project.id]) s.of[id] = f.id;
     write(s);
   }
 
@@ -91,18 +91,21 @@ export default class ProjectsMenu extends View {
     }
     if (p.kind === "project" && p.project) {
       const proj = p.project;
-      const current = s.of[proj.id];
+      // A project joined across machines has an id per machine; folder changes apply to all.
+      const ids = proj.ids ?? [proj.id];
+      const setAll = (n, v) => { for (const id of ids) { if (v === undefined) delete n.of[id]; else n.of[id] = v; } };
+      const current = ids.map((id) => s.of[id]).find((v) => v !== undefined);
       const parent = proj.on ? null : proj.main.split("/").slice(0, -1).join("/");
       return [
         ...s.folders.map((f) => this.item(`to-${f.id}`, f.name, () => {
-          const n = read(); n.of[proj.id] = f.id; write(n); this.close();
+          const n = read(); setAll(n, f.id); write(n); this.close();
         }, { icon: "folder", check: current === f.id })),
         this.item("new-named", "New folder with this project…", (cx) => this.ask(cx, "Folder name", "", (name) => this.create(name, proj)), { icon: "folder-plus" }),
         parent && parent !== home()
           ? this.item("new-path", `New folder for ${tilde(parent)}/`, () => { this.create(parent); this.close(); }, { icon: "folder-plus" })
           : null,
-        proj.id in s.of || s.folders.some((f) => f.path && !proj.on && (proj.main + "/").startsWith(f.path + "/"))
-          ? this.item("out", "Take out of its folder", () => { const n = read(); n.of[proj.id] = null; write(n); this.close(); }, { icon: "minus" })
+        ids.some((id) => id in s.of) || s.folders.some((f) => f.path && !proj.on && (proj.main + "/").startsWith(f.path + "/"))
+          ? this.item("out", "Take out of its folder", () => { const n = read(); setAll(n, null); write(n); this.close(); }, { icon: "minus" })
           : null,
         this.item("remove", "Remove project…", (cx) => { this.confirming = proj; cx.notify(); }, { icon: "x", danger: true }),
       ].filter(Boolean);
@@ -114,9 +117,10 @@ export default class ProjectsMenu extends View {
   // Files, branches and worktrees stay; reopening a space brings the project back.
   remove(proj) {
     for (const id of proj.spaces ?? []) run("space.close", { id, confirmed: true });
-    const n = read(); delete n.of[proj.id]; write(n);
+    const ids = proj.ids ?? [proj.id];
+    const n = read(); for (const id of ids) delete n.of[id]; write(n);
     const known = { ...(shared("projects.known") ?? {}) };
-    delete known[proj.id];
+    for (const id of ids) delete known[id];
     setShared("projects.known", known);
     setShared("projects.changed", Date.now());
     this.close();

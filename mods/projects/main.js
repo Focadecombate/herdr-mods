@@ -205,7 +205,10 @@ export default class Projects extends View {
           if (trees[tk]) continue;
           const list = await checkouts(r.main, on);
           for (const c of list) Object.assign(c, await diffstat(c.path, on));
-          trees[tk] = { on, main: r.main, name: r.name, checkouts: list };
+          // The repo's identity across machines: origin as owner/repo, else its folder name.
+          const url = (await git(r.main, ["remote", "get-url", "origin"], on)) ?? "";
+          const same = url.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() || r.name.toLowerCase();
+          trees[tk] = { on, main: r.main, name: r.name, same, checkouts: list };
         }
         const fresh = Object.keys(trees).some((k) => !(k in this.prs));
         this.repos = repos;
@@ -230,7 +233,7 @@ export default class Projects extends View {
     const all = spaces();
     const ags = agents();
     const used = new Set();
-    const projects = Object.entries(this.trees).map(([k, tr]) => {
+    const perTree = Object.entries(this.trees).map(([k, tr]) => {
       const rows = tr.checkouts.map((c, i) => {
         // The spaces showing this checkout: their place is in it and in no deeper checkout.
         const mine = all.filter((s) => (s.machine ?? null) === tr.on && (() => {
@@ -241,7 +244,7 @@ export default class Projects extends View {
         const ids = new Set(mine.map((s) => s.id));
         const rowAgents = ags.filter((a) => ids.has(a.space));
         return {
-          ...c, main: i === 0,
+          ...c, main: i === 0, on: tr.on, repo: tr.main, tree: k,
           spaceIds: [...ids],
           space: mine.find((s) => s.active) ?? mine[0] ?? null,
           active: mine.some((s) => s.active),
@@ -254,6 +257,25 @@ export default class Projects extends View {
       rows.sort((a, b) => b.main - a.main || Boolean(b.space) - Boolean(a.space) || (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4));
       return { ...tr, id: k, rows };
     });
+    // One project per repo: the same origin on several machines joins into one, this
+    // computer's copy first. Each row keeps its machine (r.on).
+    const joined = [];
+    for (const p of perTree.sort((a, b) => Boolean(a.on) - Boolean(b.on) || (a.on ?? "").localeCompare(b.on ?? ""))) {
+      const into = joined.find((j) => j.same === p.same);
+      const member = { id: p.id, on: p.on, main: p.main };
+      if (!into) { joined.push({ ...p, members: [member], machines: [p.on] }); continue; }
+      into.members.push(member);
+      into.machines.push(p.on);
+      into.rows = [...into.rows, ...p.rows];
+    }
+    const remoteOnly = (p) => p.machines.every(Boolean);
+    for (const p of joined) {
+      p.remote = p.machines.some(Boolean);
+      p.joined = p.machines.length > 1;
+      p.rows.sort((a, b) => b.main - a.main || Boolean(a.on) - Boolean(b.on) || Boolean(b.space) - Boolean(a.space) || (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4));
+      if (remoteOnly(p)) p.on = p.machines[0];
+    }
+    const projects = joined;
     const other = all.filter((s) => !used.has(s.id)).map((s) => {
       const rowAgents = ags.filter((a) => a.space === s.id);
       return { path: place(s) ?? "", branch: s.name, space: s, active: s.active, agents: rowAgents, status: worst(rowAgents.map((a) => a.status)), pr: null };
@@ -350,23 +372,27 @@ export default class Projects extends View {
         .when(r.active, (el) => el.pl(12).border_l(2).border_color(t.accent).bg(t.selected))
         .when(!r.active, (el) => el.pl(14))
         .hover((el) => el.bg(t.hover))
-        .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: p.on }))
+        .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: r.on ?? null }))
         .when(!p.other && !r.main, (el) => el.on_mouse_down("right", () => menu({ kind: "worktree", worktree: {
-          path: r.path, branch: r.branch, main: p.main, on: p.on, spaces: r.spaceIds ?? [], agents: r.agents.length,
+          path: r.path, branch: r.branch, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length,
         } }, 6)))
         .child(h_flex().h(20).gap(7).items_center()
           .child(lead)
           .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
+          // Rows on another machine say which.
+          .when(Boolean(r.on), (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(10.5).text_color(t.dim)
+            .child(svg(ICON("server")).size(10))
+            .child(div().max_w(60).truncate().child(r.on))))
           .when(Boolean(r.ins || r.del), (el) => el.child(h_flex().flex_none().gap(4).text_size(11)
             .child(div().text_color(t.ansi2).child(`+${r.ins}`))
             .child(div().text_color(t.ansi1).child(`−${r.del}`))))
           // A child worktree: branches from this one and nests under it.
           .when(!p.other && !r.main, (el) => el.child(div().id(`child-${p.id}-${i}`).flex_none().p(2).rounded(5).text_color(t.dim)
             .hover((s) => s.bg(t.raised).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: r.path, machine: p.on, parent: r.path } }); })
+            .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: r.path, machine: r.on ?? null, parent: r.path } }); })
             .child(svg(ICON("plus")).size(12)))))
         .when(Boolean(r.pr || sub), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
-          .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, p.on, t)))
+          .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, r.on ?? null, t)))
           .when(Boolean(sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))))))
       .children(r.agents.map((a) => this.agentRow(a, t)));
   }
@@ -379,13 +405,18 @@ export default class Projects extends View {
         .hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.fold(p.id, cx))
         .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
-          id: p.id, main: p.main, name: p.name, on: p.on,
+          id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on,
           spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
           agents: p.rows.reduce((n, r) => n + r.agents.length, 0),
         } }, readFolders().folders.length + 4)))
         .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
         .child(this.tile(p, t))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.on ? `${p.name} · ${p.on}` : p.name))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
+        // Where it lives: a server icon when it's on another machine, and a monitor beside it
+        // when it's here too. Each worktree row names its machine.
+        .when(Boolean(p.remote), (el) => el.child(h_flex().flex_none().gap(2).items_center().text_color(t.dim)
+          .when(Boolean(p.joined && p.machines.includes(null)), (el) => el.child(svg(ICON("monitor")).size(11)))
+          .child(svg(ICON("server")).size(11))))
         .when(needs > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.background).child(String(needs))))
         .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(p.rows.length))))
         .when(!p.other, (el) => el.child(div().id(`new-${p.id}`).flex_none().p(3).rounded(5).text_color(t.dim)
