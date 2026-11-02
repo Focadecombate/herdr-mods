@@ -103,6 +103,8 @@ async function pullRequests(main, on) {
   return byBranch;
 }
 
+const KNOWN = "projects.known";
+
 export default class Projects extends View {
   init(_props, cx) {
     this.repos = {}; // key(on, place) -> { main, name } | null
@@ -142,10 +144,23 @@ export default class Projects extends View {
           const k = key(s.machine, at);
           repos[k] = k in this.repos ? this.repos[k] : await repoOf(at, s.machine).catch(() => null);
         }
-        const trees = {};
+        // Projects stay after their last space closes: remember every one seen (shared
+        // "projects.known", { [key(on, main)]: { on, main, name } }) until Remove project.
+        const known = { ...(shared(KNOWN) ?? {}) };
+        let added = false;
         for (const [k, r] of Object.entries(repos)) {
           if (!r) continue;
           const on = k.slice(0, k.indexOf("|")) || null;
+          const kk = key(on, r.main);
+          if (!known[kk]) { known[kk] = { on, main: r.main, name: r.name }; added = true; }
+        }
+        if (added) setShared(KNOWN, known);
+        const sources = [
+          ...Object.entries(repos).filter(([, r]) => r).map(([k, r]) => [k.slice(0, k.indexOf("|")) || null, r]),
+          ...Object.values(known).map((r) => [r.on ?? null, r]),
+        ];
+        const trees = {};
+        for (const [on, r] of sources) {
           const tk = key(on, r.main);
           if (trees[tk]) continue;
           const list = await checkouts(r.main, on);

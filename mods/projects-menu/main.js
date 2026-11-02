@@ -115,6 +115,10 @@ export default class ProjectsMenu extends View {
   remove(proj) {
     for (const id of proj.spaces ?? []) run("space.close", { id, confirmed: true });
     const n = read(); delete n.of[proj.id]; write(n);
+    const known = { ...(shared("projects.known") ?? {}) };
+    delete known[proj.id];
+    setShared("projects.known", known);
+    setShared("projects.changed", Date.now());
     this.close();
   }
 
@@ -187,7 +191,7 @@ export default class ProjectsMenu extends View {
       .child(div().font_semibold().text_color(t.foreground).child(`Remove ${proj.name}?`))
       .child(div().text_size(11.5).text_color(t.muted).child(
         `Closes its ${n} open space${n === 1 ? "" : "s"}${a ? `; ${a} agent${a === 1 ? "" : "s"} in them stop` : ""}. ` +
-        "Files, branches and worktrees stay."))
+        "It leaves the sidebar; files, branches and worktrees stay."))
       .child(h_flex().gap(6).justify_end()
         .child(button("cancel", "Cancel", t.raised, t.foreground, () => this.close()))
         .child(button("confirm", "Remove", t.blocked, t.background, () => this.remove(proj))));
