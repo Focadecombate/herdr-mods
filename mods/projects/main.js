@@ -104,6 +104,8 @@ async function pullRequests(main, on) {
 }
 
 const KNOWN = "projects.known";
+// A worktree whose PR is merged or closed: its work is done, so it can be cleaned up.
+const done = (r) => Boolean(!r.main && r.pr && (r.pr.state === "MERGED" || r.pr.state === "CLOSED"));
 
 // Adds projects and folders from a file, for moving projects in from another tool:
 //   { projects: [{ on, main, folder? }], folders: [{ name, path? }] }
@@ -144,6 +146,7 @@ export default class Projects extends View {
     this.trees = {}; // key(on, main) -> { on, main, name, checkouts: [{ path, branch, ins, del }] }
     this.prs = {};   // key(on, main) -> branch -> PR
     this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
+    this.shown = new Set(); // tree keys of the projects drawn expanded, from the last render
     cx.timer.every(10000, (cx) => this.refresh(cx));
     cx.timer.every(60000, (cx) => this.refreshPRs(cx));
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
@@ -199,10 +202,14 @@ export default class Projects extends View {
           ...Object.entries(repos).filter(([, r]) => r).map(([k, r]) => [k.slice(0, k.indexOf("|")) || null, r]),
           ...Object.values(known).map((r) => [r.on ?? null, r]),
         ];
+        // Git runs only for what you can see: projects with an open space, expanded ones,
+        // and ones not loaded yet. The rest keep their last answer until expanded.
+        const open = new Set(sources.slice(0, Object.values(repos).filter(Boolean).length).map(([on, r]) => key(on, r.main)));
         const trees = {};
         for (const [on, r] of sources) {
           const tk = key(on, r.main);
           if (trees[tk]) continue;
+          if (this.trees[tk] && !open.has(tk) && !this.shown.has(tk)) { trees[tk] = this.trees[tk]; continue; }
           const list = await checkouts(r.main, on);
           for (const c of list) Object.assign(c, await diffstat(c.path, on));
           // The repo's identity across machines: origin as owner/repo, else its folder name.
@@ -213,6 +220,7 @@ export default class Projects extends View {
         const fresh = Object.keys(trees).some((k) => !(k in this.prs));
         this.repos = repos;
         this.trees = trees;
+        this.open = open;
         if (withPRs || fresh) this.refreshPRs(cx);
       } finally { this.busy = false; }
       cx.notify();
@@ -221,8 +229,12 @@ export default class Projects extends View {
 
   refreshPRs(cx) {
     cx.spawn(async (cx) => {
+      // Like git: only projects open or expanded, and ones never asked.
       const prs = {};
-      for (const [k, tr] of Object.entries(this.trees)) prs[k] = await pullRequests(tr.main, tr.on).catch(() => ({}));
+      for (const [k, tr] of Object.entries(this.trees)) {
+        const wanted = !(k in this.prs) || this.open?.has(k) || this.shown.has(k);
+        prs[k] = wanted ? await pullRequests(tr.main, tr.on).catch(() => ({})) : this.prs[k];
+      }
       this.prs = prs;
       cx.notify();
     });
@@ -289,6 +301,8 @@ export default class Projects extends View {
     this.folded[id] = !this.folded[id];
     localStorage.setItem("folded", JSON.stringify(this.folded));
     cx.notify();
+    // Expanding shows what may be stale: refresh once it's drawn (and so in this.shown).
+    if (!this.folded[id]) cx.timer.after(150, (cx) => this.refresh(cx, true));
   }
 
   // --- pieces ---------------------------------------------------------------
@@ -316,7 +330,7 @@ export default class Projects extends View {
       : null;
     return h_flex().id(`pr-${pr.number}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4).cursor_pointer()
       .bg(t.raised).hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { cx.stop_propagation(); if (!on) exec("xdg-open", [pr.url]); })
+      .on_click((_e, cx) => { cx.stop_propagation(); exec("xdg-open", [pr.url]); })
       .child(svg("mods/projects/pr.svg").size(10).text_color(color))
       .child(div().text_color(color).child(`#${pr.number}`))
       .when(Boolean(check), (el) => el.child(check));
@@ -361,6 +375,11 @@ export default class Projects extends View {
     return p.rows.filter((r) => !parentOf(r)).map(branch).filter(Boolean);
   }
 
+  // What projects-menu needs to remove a worktree.
+  wt(r) {
+    return { path: r.path, branch: r.branch, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length };
+  }
+
   worktreeRow(p, r, i, t) {
     const lead = this.statusIcon(r.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(r.space ? t.muted : t.dim));
     // A note from the agent-worktree dialog stands in when there's no PR.
@@ -374,8 +393,7 @@ export default class Projects extends View {
         .hover((el) => el.bg(t.hover))
         .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: r.on ?? null }))
         .when(!p.other && !r.main, (el) => el.on_mouse_down("right", () => menu({ kind: "worktree", worktree: {
-          path: r.path, branch: r.branch, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length,
-        } }, 6)))
+          ...this.wt(r) } }, 6)))
         .child(h_flex().h(20).gap(7).items_center()
           .child(lead)
           .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
@@ -393,12 +411,18 @@ export default class Projects extends View {
             .child(svg(ICON("plus")).size(12)))))
         .when(Boolean(r.pr || sub), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
           .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, r.on ?? null, t)))
+          .when(done(r), (el) => el.child(h_flex().id(`clean-${p.id}-${i}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
+            .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => { cx.stop_propagation(); menu({ kind: "worktree", worktree: { ...this.wt(r), cleanup: r.pr } }, 6); })
+            .child(svg(ICON("archive")).size(10))
+            .child("Clean up")))
           .when(Boolean(sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))))))
       .children(r.agents.map((a) => this.agentRow(a, t)));
   }
 
   project(p, t) {
     const folded = this.folded[p.id];
+    if (!folded && !p.other) for (const m of p.members) this.shown.add(m.id);
     const needs = p.rows.reduce((n, r) => n + r.agents.filter((a) => a.status === "blocked").length, 0);
     return v_flex().gap(1)
       .child(h_flex().id(`p-${p.id}`).h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
@@ -406,9 +430,10 @@ export default class Projects extends View {
         .on_click((_e, cx) => this.fold(p.id, cx))
         .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
           id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on,
+          cleanup: p.rows.filter(done).map((r) => ({ ...this.wt(r), pr: r.pr.number, state: r.pr.state })),
           spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
           agents: p.rows.reduce((n, r) => n + r.agents.length, 0),
-        } }, readFolders().folders.length + 4)))
+        } }, p.rows.some(done) ? Math.max(readFolders().folders.length + 5, 9) : readFolders().folders.length + 4)))
         .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
         .child(this.tile(p, t))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
@@ -489,6 +514,7 @@ export default class Projects extends View {
   render() {
     const t = theme();
     const projects = this.model();
+    this.shown = new Set();
     if (narrow()) return this.rail(projects, t);
     return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
       .child(h_flex().h(30).px(8).gap(2).items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child("Projects"))
