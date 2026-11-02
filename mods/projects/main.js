@@ -260,7 +260,9 @@ export default class Projects extends View {
 
   worktreeRow(p, r, i, t) {
     const lead = this.statusIcon(r.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(r.space ? t.muted : t.dim));
-    const sub = r.pr ? r.pr.title : r.main ? "main checkout" : r.space ? null : "no space · click to open";
+    // A note from the agent-worktree dialog stands in when there's no PR.
+    const note = (shared("projects.notes") ?? {})[r.path];
+    const sub = r.pr ? r.pr.title : note ? note : r.main ? "main checkout" : r.space ? null : "no space · click to open";
     return v_flex()
       .child(v_flex().id(`w-${p.id}-${i}`).py(4).pr(8).gap(2).rounded(7).cursor_pointer()
         // The active one gets a 2px accent bar; the others pad the same 2px so text lines up.
@@ -299,7 +301,7 @@ export default class Projects extends View {
         .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(p.rows.length))))
         .when(!p.other, (el) => el.child(div().id(`new-${p.id}`).flex_none().p(3).rounded(5).text_color(t.dim)
           .hover((s) => s.bg(t.raised).text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 600, height: 440, props: { folder: p.main, machine: p.on } }); })
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: p.main, machine: p.on } }); })
           .child(svg(ICON("plus")).size(13)))))
       .when(!folded, (el) => el.children(p.rows.map((r, i) => this.worktreeRow(p, r, i, t))));
   }

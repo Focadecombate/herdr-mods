@@ -1,1 +1,1 @@
-{ "place": "none", "title": "New agent worktree", "overlay": { "kind": "dialog", "width": 600, "height": 440 } }
+{ "place": "none", "title": "Create worktree", "overlay": { "kind": "dialog", "width": 560, "height": 0.86 } }

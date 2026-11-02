@@ -1,30 +1,59 @@
-// One step from a task to an agent working on it: a git worktree on a new branch,
-// a space on it, and the chosen agent started there with the task as its first
-// message. Checkouts follow the shipped worktree mod: ~/.herdr/worktrees/<repo>/<branch>.
-// Open with `mod.open:agent-worktree`.
+// Create worktree, after Orca's dialog: a project, the machine it runs on, where the
+// branch comes from (a name, a PR or issue, an existing branch) and the base ref a new
+// one starts at, an agent and its first message. Makes a git worktree under
+// ~/.herdr/worktrees/<repo>/<branch> (as the shipped worktree mod does), opens a space
+// on it and starts the agent there. Opened with `mod.open:agent-worktree` (Alt+N) and
+// by a project's + in the projects tree, with props { folder, machine }.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { exec, spaces, focused, knownAgents, run, props, closeOverlay, theme, home } from "herdr";
+import {
+  exec, spaces, panes, focused, knownAgents, machines, run, props, closeOverlay, theme, home,
+  pickFolder, shared, setShared,
+} from "herdr";
 
-const slug = (s) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
+const OWN = (name) => `mods/agent-worktree/${name}.svg`;
+// Notes on worktrees, by checkout path; the projects tree shows them. No NUL in keys.
+const NOTES = "projects.notes";
+
+// A checkout's folder name: the branch with anything but [A-Za-z0-9._-] as "-".
+const pathSlug = (s) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+// A branch name from free text: lowercase words joined by "-", slashes kept.
+const branchSlug = (s) => s.toLowerCase().replace(/[^a-z0-9._/-]+/g, "-").replace(/-{2,}/g, "-")
+  .replace(/\/{2,}/g, "/").replace(/^[-/.]+|[-/.]+$/g, "").slice(0, 60).replace(/[-/.]+$/, "");
 const branchFor = (task) => {
   const words = task.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5).join(" ");
-  return words ? `agent/${slug(words).slice(0, 48).replace(/-+$/, "")}` : "";
+  return words ? `agent/${branchSlug(words).slice(0, 48).replace(/-+$/, "")}` : "";
 };
+const GH_URL = /^https?:\/\/(?:www\.)?github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/(\d+)/;
+const key = (on, path) => `${on ?? ""}|${path}`;
+
+const TABS = [
+  { id: "smart", label: "Smart", icon: OWN("sparkles"), placeholder: "Type a name, #1234, branch or GitHub URL" },
+  { id: "github", label: "GitHub", icon: OWN("github"), placeholder: "#1234, or a GitHub pull request or issue URL" },
+  { id: "branch", label: "Branch", icon: ICON("git-branch"), placeholder: "An existing branch: main, origin/feature…" },
+  { id: "name", label: "Name", icon: OWN("a-large-small"), placeholder: "A name for the new branch" },
+];
 
 async function git(cwd, args, on) {
   const r = await exec("git", args, { cwd, on });
-  return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+  return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr || r.stdout || "").trim() };
 }
 
-// The repo the folder is in: its main checkout and name, or null outside git.
+// The repo a folder is in: its main checkout and name, or null outside git.
 async function repoOf(folder, on) {
-  const top = await git(folder, ["rev-parse", "--show-toplevel"], on);
   const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
-  if (!top.ok || !common.ok) return null;
+  if (!common.ok) return null;
   const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
-  return { top: top.out, main, name: main.split("/").pop() };
+  const parts = main.split("/");
+  return { on: on ?? null, main, name: parts.at(-1), parent: parts.at(-2) ?? "" };
+}
+
+// Where a space is now: its first terminal's live folder, else where it was made.
+function place(s) {
+  const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+  return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
 
 // Herdr's own `installed` flag can say false for agents that are on PATH, so ask the
@@ -43,124 +72,572 @@ async function installed(agents, on) {
 
 export default class AgentWorktree extends View {
   init(_props, cx) {
-    // A project's + passes its { folder, machine }; else the focused terminal's repo.
-    const space = spaces().find((s) => s.active);
     const p = props() ?? {};
-    this.on = p.folder ? (p.machine ?? null) : (space?.machine ?? null);
-    this.folder = (p.folder || focused()?.cwd || space?.folder) ?? null;
-    this.repo = undefined; // undefined: looking, null: not in git
+    const space = spaces().find((s) => s.active);
+    this.want = p.folder
+      ? { folder: p.folder, on: p.machine ?? null }
+      : { folder: focused()?.cwd || (space && place(space)) || null, on: space?.machine ?? null };
+    this.projects = [];       // [{ on, main, name, parent }]
+    this.project = undefined; // undefined: looking, null: none
+    this.homes = {};          // machine -> home folder
+    this.hostname = "";
+    this.refs = [];           // the project's local branches and origin/*
+    this.base = null;         // the ref a new branch starts at
     this.agents = [];
-    this.agent = 0;
+    this.agent = null;
+    this.tab = "smart";
+    this.plan = { kind: "empty" };
+    this.seq = 0;
+    this.lookups = new Map(); // gh answers by project and query
+    this.open = null;         // the list shown: project | machine | ref | agent
+    this.advanced = false;
+    this.createMore = false;
     this.busy = false;
     this.error = "";
-    this.branchEdited = false;
+    this.done = "";
 
-    this.task = TextareaState.new({ placeholder: "Describe the task. It is the agent's first message.", rows: 6 });
-    this.task.on("change", (_e, cx) => {
-      if (!this.branchEdited) this.branch.set_value(branchFor(this.task.value()));
-      this.error = "";
-      cx.notify();
+    this.sources = Object.fromEntries(TABS.map((tab) => {
+      const s = InputState.new({ placeholder: tab.placeholder });
+      s.on("change", (_e, cx) => this.changed(cx));
+      s.on("submit", (_e, cx) => this.go(cx));
+      return [tab.id, s];
+    }));
+    this.prompt = TextareaState.new({ placeholder: "The agent's first message", rows: 4 });
+    this.prompt.on("change", (_e, cx) => { if (!this.source().trim()) this.changed(cx); });
+    this.branchName = InputState.new({ placeholder: "Leave empty to use the name above" });
+    this.branchName.on("change", (_e, cx) => { this.error = ""; cx.notify(); });
+    this.branchName.on("submit", (_e, cx) => this.go(cx));
+    this.note = InputState.new({ placeholder: "Write a note" });
+    this.note.on("submit", (_e, cx) => this.go(cx));
+    this.refFilter = InputState.new({ placeholder: "Filter branches" });
+    this.refFilter.on("change", (_e, cx) => cx.notify());
+    this.refFilter.on("submit", (_e, cx) => {
+      const first = this.filteredRefs()[0];
+      if (first) this.pickBase(first, cx);
     });
-    this.branch = InputState.new({ placeholder: "branch (from the task if left alone)" });
-    this.branch.on("change", (_e, cx) => {
-      this.branchEdited = this.branch.value() !== branchFor(this.task.value());
-      this.error = "";
-      cx.notify();
-    });
-    this.branch.on("submit", (_e, cx) => this.go(cx));
-    this.task.focus();
+    this.sources.smart.focus();
 
     cx.spawn(async (cx) => {
+      const [list, wanted, host] = await Promise.all([
+        this.openProjects(),
+        this.want.folder ? repoOf(this.want.folder, this.want.on).catch(() => null) : null,
+        exec("uname", ["-n"]).then((r) => (r.stdout ?? "").trim()).catch(() => ""),
+      ]);
+      this.hostname = host;
+      this.projects = list;
+      if (wanted && !list.some((r) => key(r.on, r.main) === key(wanted.on, wanted.main))) this.projects.unshift(wanted);
+      const first = (wanted && this.projects.find((r) => key(r.on, r.main) === key(wanted.on, wanted.main)))
+        ?? list.find((r) => r.on === this.want.on) ?? list[0] ?? null;
+      if (!wanted && this.want.folder && p.folder) this.error = `${this.want.folder} is not in a git repository. Pick a project.`;
+      this.select(first, cx);
+      cx.notify();
+    });
+  }
+
+  // Every git repo with an open space, each once: [{ on, main, name, parent }].
+  async openProjects() {
+    const seen = new Map();
+    for (const s of spaces()) {
+      const at = place(s);
+      if (!at) continue;
+      const r = await repoOf(at, s.machine ?? null).catch(() => null);
+      if (r && !seen.has(key(r.on, r.main))) seen.set(key(r.on, r.main), r);
+    }
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // Shows a project: its machine's home, its branches and default base, the agents there.
+  select(project, cx) {
+    const machineChanged = !this.project || !project || this.project.on !== project.on;
+    this.project = project;
+    this.refs = [];
+    this.base = null;
+    this.open = null;
+    this.lookups.clear();
+    if (!project) return;
+    const on = project.on;
+    cx.spawn(async (cx) => {
       try {
-        if (this.on) {
-          const h = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: this.on });
-          this.home = h.stdout.trim();
-        } else this.home = home();
-        this.folder ||= this.home;
-        const [repo, agents] = await Promise.all([repoOf(this.folder, this.on), knownAgents({ on: this.on })]);
-        this.repo = repo;
-        this.agents = await installed(agents, this.on);
+        if (!(key(on, "") in this.homes)) {
+          this.homes[key(on, "")] = on ? (await exec("sh", ["-c", 'printf %s "$HOME"'], { on })).stdout.trim() : home();
+        }
+        const g = (args) => git(project.main, args, on);
+        const [refs, origin, head] = await Promise.all([
+          g(["for-each-ref", "--format=%(refname:short)", "--sort=-committerdate", "refs/heads", "refs/remotes/origin"]),
+          g(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+          g(["rev-parse", "--abbrev-ref", "HEAD"]),
+        ]);
+        if (this.project !== project) return;
+        this.refs = refs.ok ? refs.out.split("\n").filter((r) => r && r !== "origin" && r !== "origin/HEAD") : [];
+        this.base = origin.ok && origin.out ? origin.out : head.ok && head.out ? head.out : "HEAD";
+        if (machineChanged || !this.agents.length) {
+          this.agents = await installed(await knownAgents({ on }), on);
+          if (!this.agent || !this.agents.some((a) => a.name === this.agent.name)) this.agent = this.agents[0] ?? null;
+        }
       } catch (error) {
-        this.repo = null;
-        this.error = String(error);
+        this.error = String(error?.message ?? error);
+      }
+      this.resolveSoon(cx, 0);
+      cx.notify();
+    });
+  }
+
+  source() { return this.sources[this.tab].value(); }
+
+  changed(cx) {
+    this.error = "";
+    this.done = "";
+    this.resolveSoon(cx, 400);
+    cx.notify();
+  }
+
+  // Works out what the source input means; asks gh once typing pauses.
+  resolveSoon(cx, ms) {
+    const seq = ++this.seq;
+    this.debounce?.cancel();
+    const text = this.source().trim();
+    if (!text) { this.plan = this.fallbackPlan(); return; }
+    const quick = this.quickPlan(text);
+    this.plan = quick ?? { kind: "pending", text: /^#?\d+$/.test(text) ? `Looking up #${text.replace("#", "")}…` : "Looking up…" };
+    if (quick) return;
+    this.debounce = cx.timer.after(ms, (cx) => cx.spawn(async (cx) => {
+      const plan = await this.resolve(text).catch((e) => ({ kind: "error", text: String(e?.message ?? e) }));
+      if (seq !== this.seq) return;
+      this.plan = plan;
+      cx.notify();
+    }));
+  }
+
+  // With nothing typed: a branch from the prompt's first words, else nothing.
+  fallbackPlan() {
+    const b = branchFor(this.prompt.value());
+    return b ? { kind: "new", branch: b, from: "prompt" } : { kind: "empty" };
+  }
+
+  // The answers that need no network: existing branches and plain names. Null: ask gh.
+  quickPlan(text) {
+    const tab = this.tab;
+    const gh = GH_URL.test(text) || /^#\d+$/.test(text) || (tab === "github" && /^\d+$/.test(text));
+    if (tab === "name") return this.newPlan(text);
+    if (tab === "github") return gh ? null : { kind: "error", text: "Type #1234, or a GitHub pull request or issue URL." };
+    if (gh) return null;
+    const existing = this.existingPlan(text);
+    if (existing) return existing;
+    if (tab === "branch") return { kind: "error", text: this.refs.length ? `No branch named ${text}.` : "Looking for branches…" };
+    return this.newPlan(text);
+  }
+
+  newPlan(text) {
+    const branch = branchSlug(text);
+    return branch ? { kind: "new", branch } : { kind: "error", text: "That name has no letters or digits." };
+  }
+
+  // A local branch, or origin/x: { branch, remote? } (remote when there's no local one yet).
+  existingPlan(text) {
+    const has = (r) => this.refs.includes(r);
+    const local = text.startsWith("origin/") ? text.slice(7) : text;
+    if (has(text) && !text.startsWith("origin/")) return { kind: "existing", branch: text };
+    if (has(`origin/${local}`)) return has(local) ? { kind: "existing", branch: local } : { kind: "existing", branch: local, remote: `origin/${local}` };
+    return null;
+  }
+
+  // A PR or an issue, from #123 or a github.com URL, asked of `gh` in the project.
+  async resolve(text) {
+    const r = this.project;
+    if (!r) return { kind: "error", text: "Pick a project first." };
+    const url = text.match(GH_URL);
+    const arg = url ? text : text.replace("#", "");
+    const id = key(r.on, `${r.main}|${arg}`);
+    if (this.lookups.has(id)) return this.lookups.get(id);
+    const gh = async (what, fields) => {
+      const res = await exec("gh", [what, "view", arg, "--json", fields], { cwd: r.main, on: r.on });
+      return res.code === 0 ? JSON.parse(res.stdout || "{}") : null;
+    };
+    let plan = null;
+    if (!url || url[1] === "pull") {
+      const pr = await gh("pr", "number,headRefName,title,isCrossRepository");
+      if (pr) plan = { kind: "pr", number: pr.number, head: pr.headRefName, title: pr.title, cross: pr.isCrossRepository };
+    }
+    if (!plan && (!url || url[1] === "issues")) {
+      const issue = await gh("issue", "number,title");
+      if (issue) {
+        const branch = `${issue.number}-${branchSlug(issue.title)}`.slice(0, 60).replace(/[-/.]+$/, "");
+        plan = { kind: "issue", number: issue.number, title: issue.title, branch };
+      }
+    }
+    plan ??= { kind: "error", text: `No pull request or issue ${url ? "at that URL" : `#${arg}`} (is gh logged in?).` };
+    this.lookups.set(id, plan);
+    return plan;
+  }
+
+  // The branch the worktree will be on: Advanced's Branch name, else the source's.
+  branchOf(plan) {
+    const override = this.branchName.value().trim();
+    if (plan.kind === "pr") return override || plan.head;
+    if (plan.kind === "new" || plan.kind === "issue" || plan.kind === "existing") return override || plan.branch;
+    return override;
+  }
+
+  preview(plan) {
+    const base = this.base ?? "HEAD";
+    const branch = this.branchOf(plan);
+    switch (plan.kind) {
+      case "new": return `New branch ${branch} from ${base}${plan.from === "prompt" ? " (named from the prompt)" : ""}`;
+      case "issue": return `Issue #${plan.number} · new branch ${branch} from ${base}`;
+      case "pr": return `PR #${plan.number} · ${plan.head}${branch !== plan.head ? ` as ${branch}` : ""} · ${plan.title}`;
+      case "existing":
+        if (branch !== plan.branch) return `New branch ${branch} from ${plan.remote ?? plan.branch}`;
+        return plan.remote ? `Existing branch ${plan.remote} · new local ${branch} tracking it` : `Existing branch ${branch}`;
+      case "pending":
+      case "error": return plan.text;
+      default: return branch ? `New branch ${branch} from ${base}` : `A new branch starts from ${base}`;
+    }
+  }
+
+  filteredRefs() {
+    const q = this.refFilter.value().trim().toLowerCase();
+    return this.refs.filter((r) => !q || r.toLowerCase().includes(q)).slice(0, 200);
+  }
+
+  pickBase(ref, cx) {
+    this.base = ref;
+    this.open = null;
+    this.sources[this.tab].focus();
+    cx.notify();
+  }
+
+  toggle(which, cx) {
+    this.open = this.open === which ? null : which;
+    if (this.open === "ref") { this.refFilter.set_value(""); this.refFilter.focus(); }
+    cx.notify();
+  }
+
+  setTab(id, cx) {
+    if (id === this.tab) return;
+    const text = this.source();
+    this.tab = id;
+    this.sources[id].set_value(text);
+    this.sources[id].focus();
+    this.changed(cx);
+  }
+
+  chooseFolder(cx) {
+    this.open = null;
+    cx.spawn(async (cx) => {
+      const dir = await pickFolder({ prompt: "Choose a git repository" });
+      if (!dir) return;
+      const repo = await repoOf(dir, null).catch(() => null);
+      if (!repo) { this.error = `${dir} is not in a git repository.`; cx.notify(); return; }
+      const had = this.projects.find((r) => key(r.on, r.main) === key(repo.on, repo.main));
+      if (!had) this.projects.unshift(repo);
+      this.error = "";
+      this.select(had ?? repo, cx);
+      cx.notify();
+    });
+  }
+
+  chooseMachine(on, cx) {
+    this.open = null;
+    if (this.project?.on === on) return cx.notify();
+    const there = this.projects.find((r) => r.on === on) ?? null;
+    this.error = there ? "" : `No open project on ${on ?? "this computer"}. Open a space there first.`;
+    this.select(there, cx);
+    cx.notify();
+  }
+
+  go(cx) {
+    if (this.busy) return;
+    cx.spawn(async (cx) => {
+      this.busy = true;
+      this.error = "";
+      this.done = "";
+      this.open = null;
+      cx.notify();
+      let made = null;
+      try { made = await this.create(); }
+      catch (error) { this.error = String(error?.message ?? error); }
+      this.busy = false;
+      if (made && !this.createMore) { closeOverlay(props().overlay); return; }
+      if (made) {
+        for (const s of Object.values(this.sources)) s.set_value("");
+        this.prompt.set_value("");
+        this.branchName.set_value("");
+        this.note.set_value("");
+        this.done = `Created ${made}.`;
+        this.plan = { kind: "empty" };
+        this.sources[this.tab].focus();
       }
       cx.notify();
     });
   }
 
-  go(cx) {
-    if (this.busy || !this.repo) return;
-    cx.spawn(async (cx) => {
-      this.busy = true;
-      this.error = "";
-      cx.notify();
-      try { this.error = await this.create(); }
-      catch (error) { this.error = String(error); }
-      this.busy = false;
-      if (!this.error) closeOverlay(props().overlay);
-      cx.notify();
-    });
-  }
-
+  // Makes the worktree and its space. Returns the branch; throws what went wrong.
   async create() {
-    const task = this.task.value().trim();
-    const branch = this.branch.value().trim() || branchFor(task);
-    const agent = this.agents[this.agent];
-    if (!task) return "Describe the task.";
-    if (!branch) return "Type a branch name.";
-    if (!agent) return "No installed agent found.";
-    if (!(await git(this.repo.main, ["check-ref-format", "--branch", branch], this.on)).ok) return `"${branch}" is not a valid branch name.`;
-    if ((await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], this.on)).ok) return `Branch ${branch} already exists. Pick another name.`;
-    const path = `${this.home}/.herdr/worktrees/${this.repo.name}/${slug(branch)}`;
-    const add = await git(this.repo.top, ["worktree", "add", "-b", branch, path, "HEAD"], this.on);
-    if (!add.ok) return add.err || "git worktree add failed.";
+    const r = this.project;
+    if (!r) throw new Error("Pick a project.");
+    const on = r.on;
+    const g = (args) => git(r.main, args, on);
+    const text = this.source().trim();
+    let plan = text ? this.quickPlan(text) ?? await this.resolve(text) : this.fallbackPlan();
+    if (plan.kind === "empty" && this.branchName.value().trim()) plan = { kind: "new", branch: "" };
+    if (plan.kind === "empty") throw new Error("Type a name, #1234 or a branch.");
+    if (plan.kind === "error" || plan.kind === "pending") throw new Error(plan.text);
+    const branch = this.branchOf(plan);
+    if (!branch) throw new Error("Type a branch name.");
+    if (!(await g(["check-ref-format", "--branch", branch])).ok) throw new Error(`"${branch}" is not a valid branch name.`);
+    const exists = (await g(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
+    const homeDir = this.homes[key(on, "")];
+    if (!homeDir) throw new Error("Still looking for the home folder; try again.");
+    const path = `${homeDir}/.herdr/worktrees/${r.name}/${pathSlug(branch)}`;
+
+    let add;
+    if (plan.kind === "pr") {
+      // A fork's PR has no branch on origin: fetch GitHub's pull/<n>/head instead.
+      const ref = plan.cross ? `origin/pr/${plan.number}` : `origin/${plan.head}`;
+      const spec = plan.cross ? `+pull/${plan.number}/head:refs/remotes/${ref}` : `+refs/heads/${plan.head}:refs/remotes/${ref}`;
+      const fetched = await g(["fetch", "origin", spec]);
+      if (!fetched.ok) throw new Error(fetched.err || `git fetch of PR #${plan.number} failed.`);
+      add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", ...(plan.cross ? [] : ["--track"]), "-b", branch, path, ref];
+    } else if (plan.kind === "existing") {
+      if (branch === plan.branch && !plan.remote) add = ["worktree", "add", path, branch];
+      else if (branch === plan.branch) add = ["worktree", "add", "--track", "-b", branch, path, plan.remote];
+      else {
+        if (exists) throw new Error(`Branch ${branch} already exists. Pick another name.`);
+        add = ["worktree", "add", "-b", branch, path, plan.remote ?? plan.branch];
+      }
+    } else {
+      if (exists) throw new Error(`Branch ${branch} already exists. Pick another name, or use the Branch tab.`);
+      add = ["worktree", "add", "-b", branch, path, this.base ?? "HEAD"];
+    }
+    const res = await g(add);
+    if (!res.ok) throw new Error(res.err || "git worktree add failed.");
+
+    const note = this.note.value().trim();
+    if (note) setShared(NOTES, { ...(shared(NOTES) ?? {}), [path]: note });
     // Unnamed, so the spaces sidebar nests it under its repo like the shipped worktree mod's.
-    run("space.new", { folder: path, machine: this.on, argv: agent.run, task });
-    return "";
+    const task = this.prompt.value().trim();
+    if (this.agent) run("space.new", { folder: path, machine: on, argv: this.agent.run, ...(task ? { task } : {}) });
+    else run("space.new", { folder: path, machine: on });
+    return branch;
   }
 
   key(e, cx) {
-    if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); return; }
-    if (e.key === "enter" && (e.modifiers.control || e.modifiers.platform)) { this.go(cx); cx.stop_propagation(); }
+    if (e.key === "escape") {
+      cx.stop_propagation();
+      if (this.open) { this.open = null; cx.notify(); return; }
+      closeOverlay(props().overlay);
+      return;
+    }
+    if (e.key === "enter" && (e.modifiers.control || e.modifiers.platform)) { cx.stop_propagation(); this.go(cx); }
   }
 
-  render(cx) {
+  // --- pieces ---------------------------------------------------------------
+
+  agentIcon(a, t, size = 16) {
+    if (a?.icon) return a.tint ? svg(a.icon).size(size).flex_none().text_color(t.foreground) : image(a.icon).w(size).h(size).flex_none();
+    return svg(ICON("terminal")).size(size).flex_none().text_color(t.muted);
+  }
+
+  tile(r, t) {
+    const colors = [t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi3, t.ansi1];
+    const hue = colors[[...r.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % colors.length];
+    return div().size(16).flex_none().rounded(4).bg(hue).flex().items_center().justify_center()
+      .text_size(10).font_semibold().text_color(t.background).child(r.name.slice(0, 1).toUpperCase());
+  }
+
+  label(t, text, optional = false, right = null) {
+    return h_flex().h(22).items_center().gap(4).text_size(12.5)
+      .child(div().text_color(t.muted).child(text))
+      .when(optional, (el) => el.child(div().text_color(t.dim).child("[Optional]")))
+      .child(div().flex_1())
+      .when(Boolean(right), (el) => el.child(right));
+  }
+
+  // A field; with `which`, a click opens that list under it.
+  field(t, id, which, children) {
+    const open = Boolean(which) && this.open === which;
+    return h_flex().id(id).h(38).px(12).gap(10).items_center().rounded(8).border(1)
+      .border_color(open ? t.accent : t.input).bg(t.background).text_size(13.5)
+      .when(Boolean(which), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggle(which, cx)))
+      .children(children);
+  }
+
+  list(t, id, rows) {
+    return v_flex().id(id).mt(4).p(4).gap(1).max_h(220).overflow_y_scroll().rounded(8).border(1)
+      .border_color(t.border).bg(t.background).text_size(13).children(rows);
+  }
+
+  row(t, id, selected, children, onClick) {
+    return h_flex().id(id).h(30).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .when(selected, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click(onClick).children(children);
+  }
+
+  input(t, id, state, lead = null) {
+    return h_flex().id(id).h(38).px(12).gap(10).items_center().rounded(8).border(1).border_color(t.input)
+      .bg(t.background).text_size(13.5).text_color(t.foreground)
+      .when(Boolean(lead), (el) => el.child(lead))
+      .child(div().flex_1().min_w(0).child(Input.new(state).w_full()));
+  }
+
+  iconButton(t, id, icon, onClick, size = 14) {
+    return div().id(id).flex_none().p(4).rounded(5).cursor_pointer().text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
+      .child(svg(icon).size(size));
+  }
+
+  projectSection(t) {
+    const r = this.project;
+    const where = (p) => `${p.parent}/${p.name}${p.on ? ` · ${p.on}` : ""}`;
+    const field = this.field(t, "project", this.projects.length ? "project" : null, r
+      ? [this.tile(r, t),
+        div().flex_none().text_color(t.foreground).child(r.name),
+        div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(where(r)),
+        svg(ICON("chevron-down")).size(14).flex_none().text_color(t.dim)]
+      : [div().flex_1().text_color(t.dim).child(r === undefined ? "Looking for projects…" : "Pick a project, or choose a folder")]);
+    return v_flex().gap(6)
+      .child(this.label(t, "Project", false, this.iconButton(t, "pick-folder", ICON("folder-plus"), (_e, cx) => this.chooseFolder(cx))))
+      .child(field)
+      .when(this.open === "project", (el) => el.child(this.list(t, "project-list", this.projects.map((p, i) =>
+        this.row(t, `project-${i}`, p === r, [
+          this.tile(p, t),
+          div().flex_none().text_color(t.foreground).child(p.name),
+          div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(where(p)),
+        ], (_e, cx) => { this.error = ""; this.select(p, cx); cx.notify(); })))));
+  }
+
+  machineSection(t) {
+    const r = this.project;
+    const all = machines();
+    const many = all.length > 1;
+    const on = r?.on ?? null;
+    return v_flex().gap(6)
+      .child(this.label(t, "Run on"))
+      .child(this.field(t, "machine", many ? "machine" : null, [
+        svg(ICON(on ? "server" : "monitor")).size(15).flex_none().text_color(t.muted),
+        div().flex_none().text_color(t.foreground).child(on ?? (this.hostname || "This computer")),
+        div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(r?.main ?? ""),
+        ...(many ? [svg(ICON("chevron-down")).size(14).flex_none().text_color(t.dim)] : []),
+      ]))
+      .when(this.open === "machine", (el) => el.child(this.list(t, "machine-list", all.map((m, i) =>
+        this.row(t, `machine-${i}`, m.name === on, [
+          svg(ICON(m.name ? "server" : "monitor")).size(14).flex_none().text_color(t.muted),
+          div().flex_1().text_color(m.layout === "unavailable" ? t.dim : t.foreground)
+            .child(m.name ?? `This computer${this.hostname ? ` (${this.hostname})` : ""}`),
+          ...(m.layout === "unavailable" ? [div().text_size(12).text_color(t.dim).child("offline")] : []),
+        ], (_e, cx) => this.chooseMachine(m.name, cx))))));
+  }
+
+  sourceSection(t) {
+    const chip = h_flex().id("base").h(26).px(8).gap(6).items_center().rounded(6).border(1)
+      .border_color(this.open === "ref" ? t.accent : t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.toggle("ref", cx))
+      .child(svg(ICON("git-branch")).size(12).text_color(t.muted))
+      .child(div().max_w(240).truncate().text_size(12).font_family("monospace").text_color(t.foreground).child(this.base ?? "…"))
+      .child(svg(OWN("chevrons-up-down")).size(12).text_color(t.dim));
+    const tabs = h_flex().gap(20).border_b(1).border_color(t.border)
+      .children(TABS.map((tab) => {
+        const on = tab.id === this.tab;
+        return h_flex().id(`tab-${tab.id}`).pt(2).gap(6).items_center().cursor_pointer()
+          .when(on, (el) => el.pb(8).border_b(2).border_color(t.foreground))
+          .when(!on, (el) => el.pb(10))
+          .text_size(13).text_color(on ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => this.setTab(tab.id, cx))
+          .child(svg(tab.icon).size(14))
+          .child(tab.label);
+      }));
+    const plan = this.plan;
+    const icon = plan.kind === "pr" ? "mods/projects/pr.svg" : plan.kind === "existing" || plan.kind === "new" || plan.kind === "issue" ? ICON("git-branch") : null;
+    return v_flex().gap(8)
+      .child(this.label(t, "Create from", true, chip))
+      .when(this.open === "ref", (el) => el.child(v_flex()
+        .child(this.input(t, "ref-filter", this.refFilter, svg(ICON("search")).size(14).flex_none().text_color(t.dim)))
+        .child(this.list(t, "ref-list", this.filteredRefs().map((ref, i) =>
+          this.row(t, `ref-${i}`, ref === this.base, [
+            svg(ICON("git-branch")).size(13).flex_none().text_color(ref.startsWith("origin/") ? t.dim : t.muted),
+            div().flex_1().min_w(0).truncate().font_family("monospace").text_size(12.5).text_color(t.foreground).child(ref),
+          ], (_e, cx) => this.pickBase(ref, cx)))))))
+      .child(tabs)
+      .child(this.input(t, `source-${this.tab}`, this.sources[this.tab], svg(ICON("search")).size(15).flex_none().text_color(t.dim)))
+      .child(h_flex().h(16).gap(6).items_center().text_size(12).text_color(plan.kind === "error" ? t.blocked : t.dim)
+        .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().child(this.preview(plan))));
+  }
+
+  agentSection(t) {
+    const a = this.agent;
+    const chevron = svg(OWN("chevrons-up-down")).size(14).flex_none().text_color(t.dim);
+    const field = this.field(t, "agent", this.agents.length ? "agent" : null, a
+      ? [this.agentIcon(a, t),
+        div().flex_1().min_w(0).truncate().text_color(t.foreground).child(a.name),
+        this.iconButton(t, "agent-clear", ICON("x"), (_e, cx) => { this.agent = null; this.open = null; cx.notify(); }),
+        chevron]
+      : [div().flex_1().text_color(t.dim).child(this.agents.length ? "None: a plain shell" : this.project === undefined ? "Looking for agents…" : "No installed agents found"),
+        ...(this.agents.length ? [chevron] : [])]);
+    return v_flex().gap(6)
+      .child(this.label(t, "Agent", true))
+      .child(field)
+      .when(this.open === "agent", (el) => el.child(this.list(t, "agent-list", this.agents.map((x, i) =>
+        this.row(t, `agent-${i}`, x.name === a?.name, [this.agentIcon(x, t, 15), div().flex_1().text_color(t.foreground).child(x.name)],
+          (_e, cx) => { this.agent = x; this.open = null; cx.notify(); })))))
+      .when(Boolean(a), (el) => el.child(v_flex().gap(6).pt(10)
+        .child(this.label(t, "Prompt", true))
+        .child(div().id("prompt").px(12).py(9).rounded(8).border(1).border_color(t.input).bg(t.background)
+          .text_size(13.5).text_color(t.foreground).child(Textarea.new(this.prompt).w_full()))));
+  }
+
+  advancedSection(t) {
+    return v_flex().gap(14)
+      .child(h_flex().id("advanced").gap(8).items_center().cursor_pointer().text_size(13).text_color(t.foreground)
+        .on_click((_e, cx) => { this.advanced = !this.advanced; cx.notify(); })
+        .child("Advanced")
+        .child(svg(this.advanced ? OWN("chevron-up") : ICON("chevron-down")).size(14).text_color(t.muted)))
+      .when(this.advanced, (el) => el.child(v_flex().gap(14).pl(4)
+        .child(v_flex().gap(6).child(this.label(t, "Branch name")).child(this.input(t, "branch-name", this.branchName)))
+        .child(v_flex().gap(6).child(this.label(t, "Note")).child(this.input(t, "note", this.note))
+          .child(div().text_size(11.5).text_color(t.dim).child("Shown under the worktree in the projects sidebar.")))));
+  }
+
+  footer(t) {
+    const on = this.createMore;
+    const toggle = h_flex().id("create-more").gap(10).items_center().cursor_pointer()
+      .on_click((_e, cx) => { this.createMore = !this.createMore; cx.notify(); })
+      .child(h_flex().w(34).h(20).px(2).flex_none().items_center().rounded(10).border(1)
+        .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.raised)
+        .when(on, (el) => el.justify_end())
+        .child(div().size(14).rounded(7).bg(on ? t.accent_foreground : t.muted)))
+      .child(div().text_size(13).text_color(t.muted).child("Create more"));
+    const ready = Boolean(this.project) && !this.busy;
+    const button = h_flex().id("create").h(36).pl(14).pr(8).gap(10).items_center().rounded(8)
+      .bg(t.solid).text_color(t.solid_foreground).text_size(13.5)
+      .when(ready, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)))
+      .when(!ready, (el) => el.opacity(0.6))
+      .on_click((_e, cx) => { if (ready) this.go(cx); })
+      .child(this.busy ? "Creating…" : "Create worktree")
+      .child(div().h(20).px(6).flex().items_center().rounded(4).border(1).border_color(t.solid_foreground)
+        .opacity(0.55).text_size(11).child("Ctrl ↵"));
+    return h_flex().pt(14).gap(10).items_center().child(toggle).child(div().flex_1()).child(button);
+  }
+
+  render() {
     const t = theme();
-    const r = this.repo;
-    const field = (el) => el.px(10).rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
-    const label = (s) => div().text_size(10.5).text_color(t.dim).child(s);
-    const chip = (a, i) => {
-      const on = i === this.agent;
-      return h_flex().id(`agent-${i}`).h(26).px(10).items_center().rounded(13).cursor_pointer()
-        .border(1).border_color(on ? t.accent : t.border)
-        .bg(on ? t.selected : t.popover)
-        .text_color(on ? t.foreground : t.muted)
-        .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.agent = i; cx.notify(); })
-        .child(a.name);
-    };
-    const where = r ? `${r.name}${this.on ? ` on ${this.on}` : ""} · from ${r.top.replace(this.home ?? "\0", "~")}` : "";
+    const status = this.error ? [this.error, t.blocked] : this.done ? [this.done, t.done] : null;
     return v_flex()
       .id("agent-worktree")
       .on_key_down((e, cx) => this.key(e, cx))
-      .size_full().p(18).gap(10).bg(t.popover).text_size(13)
-      .child(h_flex().gap(8).items_center()
-        .child(div().font_semibold().text_size(15).text_color(t.foreground).child("New agent worktree"))
-        .child(div().flex_1().truncate().text_size(11.5).text_color(t.dim).child(where)))
-      .when(r === undefined, (el) => el.child(div().text_color(t.muted).child("…")))
-      .when(r === null, (el) => el.child(div().text_color(t.blocked).child(this.error || `${this.folder ?? "This folder"} is not in a git repository.`)))
-      .when(Boolean(r), (el) => el
-        .child(label("TASK"))
-        .child(field(Textarea.new(this.task).w_full().py(8)))
-        .child(label("BRANCH"))
-        .child(field(Input.new(this.branch).h(32).items_center()))
-        .child(label("AGENT"))
-        .child(this.agents.length
-          ? h_flex().gap(6).flex_wrap().children(this.agents.map(chip))
-          : div().text_color(t.dim).child("No installed agents found.")))
-      .when(Boolean(r && this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
-      .child(div().flex_1())
-      .child(h_flex().justify_end().text_size(11).text_color(t.dim)
-        .child(this.busy ? "creating worktree…" : r ? "ctrl+↵ start · esc cancel" : "esc close"));
+      .size_full().pt(20).pb(18).bg(t.popover).text_color(t.foreground).text_size(13)
+      .child(h_flex().px(24).pb(10).items_center()
+        .child(div().flex_1().font_semibold().text_size(17).text_color(t.foreground).child("Create worktree"))
+        .child(this.iconButton(t, "close", ICON("x"), () => closeOverlay(props().overlay), 16)))
+      .child(v_flex().id("body").flex_1().min_h(0).overflow_y_scroll().px(24).pt(8).pb(4).gap(18)
+        .child(this.projectSection(t))
+        .child(this.machineSection(t))
+        .child(this.sourceSection(t))
+        .child(this.agentSection(t))
+        .child(this.advancedSection(t)))
+      .child(v_flex().px(24)
+        .when(Boolean(status), (el) => el.child(div().pt(10).text_size(12.5).text_color(status[1]).child(status[0])))
+        .child(this.footer(t)));
   }
 }
