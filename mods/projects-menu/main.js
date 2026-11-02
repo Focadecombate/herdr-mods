@@ -2,12 +2,17 @@
 //   { kind: "project", project: { id, main, name, on } }  right-click on a project
 //   { kind: "folder", folder: id }                         right-click on a folder
 //   { kind: "new" }                                        the header's new-folder button
-//   { kind: "worktree", worktree: { path, branch, main, on, spaces, agents } }  right-click on a worktree
-// It edits shared("projects.folders"), whose shape is described in projects/folders.js.
+//   { kind: "worktree", worktree: { path, branch, main, on, spaces, agents, isMain? } }  right-click on a worktree
+//     (isMain: the main checkout, which can only be renamed here, never removed)
+// It edits shared("projects.folders"), whose shape is described in projects/folders.js, and a
+// project's icon (shared "projects.icons.v2") and its setup.sh / teardown.sh, which live outside
+// the repo in ~/.config/herdr-app/repos/<id>/. Removing a worktree runs its teardown.sh first.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, openOverlay, theme, shared, setShared, home, run, exec, notify } from "herdr";
+import {
+  props, closeOverlay, openOverlay, theme, shared, setShared, home, run, exec, notify, appHome, readTextFile, writeTextFile,
+} from "herdr";
 
 const FOLDERS = "projects.folders";
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -19,7 +24,61 @@ const write = (s) => setShared(FOLDERS, s);
 const newId = () => `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const tilde = (p) => (p.startsWith(home()) ? `~${p.slice(home().length)}` : p);
 const untilde = (p) => (p.startsWith("~") ? home() + p.slice(1) : p).replace(/\/+$/, "");
+const ICONS = "projects.icons.v2"; // the sidebar's: { [same]: path under ~/.config/herdr-app, "" = none }
 
+// A repo's identity as the sidebar has it (`same`): origin as owner/repo, lowercase, else its
+// folder name. Its own scripts live in ~/.config/herdr-app/repos/<same with "/" as "_">/.
+const repoId = (same) => same.replace(/\//g, "_");
+const repoDir = (same) => `${appHome()}/repos/${repoId(same)}`;
+async function sameOf(main, on) {
+  const r = await exec("git", ["remote", "get-url", "origin"], { cwd: main, on }).catch(() => null);
+  const url = r?.code === 0 ? (r.stdout ?? "").trim() : "";
+  return url.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() || main.split("/").pop().toLowerCase();
+}
+// Only comments and blank lines: nothing to run.
+const runnable = (text) => (text ?? "").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"));
+
+const TEMPLATE = (same, which) => `# ${which} for ${same}: yours, kept outside the repo (~/.config/herdr-app/repos/${repoId(same)}/).
+${which === "setup.sh"
+    ? `# Runs in each new worktree right after \`git worktree add\`, before the agent starts, in the new
+# space's terminal, so you see its output. If it fails, the agent still starts. The Create
+# worktree dialog can skip it.`
+    : `# Runs in a worktree before Remove worktree or Clean up deletes it (at most 30 s). If it
+# fails, its output is shown and you can remove the worktree anyway.`}
+# It runs with sh on the worktree's machine (which can be another one), in the worktree:
+#
+#   $HERDR_MAIN      the main checkout
+#   $HERDR_WORKTREE  the worktree (the current folder)
+#   $HERDR_BRANCH    its branch
+#   $HERDR_PARENT    its parent worktree, or empty
+#
+# While this file has only comments, nothing runs. Examples:
+#
+${which === "setup.sh"
+    ? `# for f in "$HERDR_MAIN"/.env*; do [ -e "$f" ] && cp "$f" .; done
+# pnpm install
+# uv sync
+# docker compose up -d`
+    : `# docker compose down --volumes
+# rm -rf node_modules`}
+`;
+
+// Runs a worktree's teardown.sh there, if it has one: { ok, output }.
+async function teardown(wt, same) {
+  const text = await readTextFile(`${repoDir(same)}/teardown.sh`).catch(() => null);
+  if (!runnable(text)) return { ok: true, output: "" };
+  const vars = {
+    HERDR_MAIN: wt.main, HERDR_WORKTREE: wt.path, HERDR_BRANCH: wt.branch ?? "",
+    HERDR_PARENT: (shared("projects.parents") ?? {})[wt.path] ?? "",
+  };
+  try {
+    const r = await exec("env", [...Object.entries(vars).map(([k, v]) => `${k}=${v}`), "sh", "-c", text, "teardown.sh"], { cwd: wt.path, on: wt.on });
+    const output = [r.stdout, r.stderr].map((x) => (x ?? "").trim()).filter(Boolean).join("\n");
+    return { ok: r.code === 0, output: r.code === 0 ? output : `teardown.sh exited with ${r.code}${output ? `:\n${output.split("\n").slice(-40).join("\n")}` : ""}` };
+  } catch (error) {
+    return { ok: false, output: `teardown.sh couldn't run: ${error?.message ?? error}` };
+  }
+}
 export default class ProjectsMenu extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
@@ -29,15 +88,26 @@ export default class ProjectsMenu extends View {
     this.removing = null; // the worktree a Remove waits to be confirmed for
     this.cleaning = null; // the worktrees a Clean up waits to be confirmed for
     // A worktree's Clean up chip goes straight to its confirm; right-click shows the menu.
-    if (props()?.kind === "worktree" && (props().worktree?.cleanup || props().worktree?.confirm)) this.confirmWorktree(props().worktree, cx);
+    const w = props()?.kind === "worktree" ? props().worktree : null;
+    if (w && !w.isMain && (w.cleanup || w.confirm)) this.confirmWorktree(w, cx);
     if (props()?.kind === "new") this.ask(cx, "New folder: a name, or a path like ~/projects/acme to collect its projects", "", (text) => this.create(text));
   }
 
   close() { closeOverlay(props().overlay); }
 
+  // Asks for a line of text. `done` may be async and return an error to show instead of closing.
   ask(cx, label, value, done, allowEmpty = false) {
     this.input = InputState.new({ value, placeholder: "" });
-    this.input.on("submit", () => { const v = this.input.value().trim(); if (v || allowEmpty) done(v); this.close(); });
+    this.input.on("submit", (_e, cx) => {
+      const v = this.input.value().trim();
+      if (!v && !allowEmpty) { this.close(); return; }
+      cx.spawn(async (cx) => {
+        const error = await done(v);
+        if (!error) { this.close(); return; }
+        this.asking.error = error;
+        cx.notify();
+      });
+    });
     this.asking = { label };
     this.input.focus();
     cx.timer.after(300, () => this.input.focus());
@@ -99,12 +169,14 @@ export default class ProjectsMenu extends View {
     }, true);
     if (p.kind === "worktree" && p.worktree) {
       const wt = p.worktree;
+      // The main checkout is the project itself: never removed from here.
+      if (wt.isMain) return [this.item("rename-wt", "Rename…", (cx) => rename("projects.labels", wt.path, wt.label, wt.branch, cx), { icon: "square-pen" })];
       return [
         this.item("rename-wt", "Rename…", (cx) => rename("projects.labels", wt.path, wt.label, wt.branch, cx), { icon: "square-pen" }),
         // The confirm needs more room than this two-item menu: reopen at its size.
         this.item("remove-wt", "Remove worktree…", () => {
           this.close();
-          openOverlay({ mod: "projects-menu", kind: "popup", width: 280, height: 186, props: { kind: "worktree", worktree: { ...wt, confirm: true } } });
+          openOverlay({ mod: "projects-menu", kind: "popup", width: 280, height: 200, props: { kind: "worktree", worktree: { ...wt, confirm: true } } });
         }, { icon: "x", danger: true }),
       ];
     }
@@ -131,10 +203,61 @@ export default class ProjectsMenu extends View {
           ? this.item("cleanup", `Clean up ${proj.cleanup.length} merged or closed worktree${proj.cleanup.length === 1 ? "" : "s"}…`,
             (cx) => this.confirmCleanup(proj.cleanup, cx), { icon: "archive" })
           : null,
+        proj.same ? this.item("scripts", "Setup & teardown…", (cx) => this.editScripts(proj, cx), { icon: "terminal" }) : null,
+        proj.same ? this.item("icon", "Set icon…", (cx) => this.ask(cx, "Icon: the path of an svg, png or jpg file", "", (path) => this.setIcon(proj.same, path)), { icon: "square" }) : null,
+        proj.same && proj.same in (shared(ICONS) ?? {}) ? this.item("icon-reset", "Reset icon", (cx) => this.resetIcon(proj.same, cx), { icon: "minus" }) : null,
         this.item("remove", "Remove project…", (cx) => { this.confirming = proj; cx.notify(); }, { icon: "x", danger: true }),
       ].filter(Boolean);
     }
     return [];
+  }
+
+  // Setup & teardown…: makes the repo's folder and both scripts from a template when missing,
+  // then opens them in the user's editor ($EDITOR from the login shell, else nano) in a new
+  // space on this computer.
+  editScripts(proj, cx) {
+    const dir = repoDir(proj.same);
+    cx.spawn(async () => {
+      try {
+        await exec("mkdir", ["-p", dir]);
+        for (const which of ["setup.sh", "teardown.sh"]) {
+          if ((await readTextFile(`${dir}/${which}`)) === null) await writeTextFile(`${dir}/${which}`, TEMPLATE(proj.same, which), null);
+        }
+        const shell = (await exec("sh", ["-c", 'printf %s "${SHELL:-sh}"'])).stdout.trim() || "sh";
+        const editor = (await exec(shell, ["-lc", 'printf %s "${VISUAL:-$EDITOR}"']).catch(() => null))?.stdout?.trim() || "nano";
+        run("space.new", { name: `${proj.label ?? proj.name} scripts`, folder: dir, machine: "", argv: [...editor.split(/\s+/), "setup.sh", "teardown.sh"] });
+      } catch (error) {
+        notify({ title: "Couldn't open setup & teardown", body: String(error?.message ?? error), level: "error" });
+      }
+      this.close();
+    });
+  }
+
+  // Set icon…: copies an image to the sidebar's icon folder and points the project at it.
+  // Returns an error to show, or nothing.
+  async setIcon(same, path) {
+    const from = untilde(path.replace(/^(['"])(.*)\1$/, "$2"));
+    const ext = (from.match(/\.(svg|png|jpe?g)$/i)?.[1] ?? "").toLowerCase().replace("jpeg", "jpg");
+    if (!ext) return "Pick an svg, png or jpg file.";
+    const dir = `${appHome()}/mods/projects/.icons`;
+    const name = `${repoId(same)}-custom.${ext}`;
+    await exec("mkdir", ["-p", dir]);
+    const cp = await exec("cp", [from, `${dir}/${name}`]);
+    if (cp.code !== 0) return (cp.stderr || `Couldn't copy ${path}.`).trim();
+    setShared(ICONS, { ...(shared(ICONS) ?? {}), [same]: `mods/projects/.icons/${name}` });
+    return null;
+  }
+
+  // Reset icon: forgets the project's icon (and a custom one's file) so the sidebar looks again.
+  resetIcon(same, cx) {
+    const icons = { ...(shared(ICONS) ?? {}) };
+    delete icons[same];
+    setShared(ICONS, icons);
+    const dir = `${appHome()}/mods/projects/.icons`;
+    cx.spawn(async () => {
+      await exec("rm", ["-f", ...["svg", "png", "jpg"].map((e) => `${dir}/${repoId(same)}-custom.${e}`)]).catch(() => {});
+      this.close();
+    });
   }
 
   // Remove: close the project's spaces (their agents stop) and forget its folder.
@@ -163,10 +286,26 @@ export default class ProjectsMenu extends View {
 
   // Close the worktree's spaces, delete its folder (git worktree remove), and with
   // deleteBranch also its branch. Then tell the projects tree to refresh now.
-  removeWorktree(wt, deleteBranch, cx) {
+  // teardown.sh runs first, unless `anyway` (after it failed): a failure stops here and shows
+  // its output, before anything is closed or deleted.
+  removeWorktree(wt, deleteBranch, cx, anyway = false) {
     this.removing.busy = true;
+    this.removing.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
+      if (!anyway) {
+        this.removing.status = "Running teardown.sh…";
+        cx.notify();
+        const td = await teardown(wt, wt.same ?? await sameOf(wt.main, wt.on));
+        this.removing.status = null;
+        if (!td.ok) {
+          // The output needs room: reopen this confirm taller, showing it.
+          openOverlay({ mod: "projects-menu", kind: "popup", width: 340, height: 330,
+            props: { kind: "worktree", worktree: { ...wt, confirm: true, teardown: td.output, deleteBranch } } });
+          this.close();
+          return;
+        }
+      }
       for (const id of wt.spaces ?? []) await run("space.close", { id, confirmed: true });
       const git = (args) => exec("git", args, { cwd: wt.main, on: wt.on });
       const rm = await git(["worktree", "remove", "--force", wt.path]);
@@ -207,9 +346,16 @@ export default class ProjectsMenu extends View {
     c.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const removed = [], kept = [];
+      const removed = [], kept = [], failed = [];
+      const same = props()?.project?.same;
       for (const w of c.list) {
         if (c.dirty.includes(w.path)) { kept.push(w.branch); continue; }
+        if (!c.anyway?.includes(w.path)) {
+          c.status = `teardown.sh in ${w.branch}…`;
+          cx.notify();
+          const td = await teardown(w, same ?? await sameOf(w.main, w.on));
+          if (!td.ok) { failed.push({ ...w, output: td.output }); continue; }
+        }
         for (const id of w.spaces ?? []) await run("space.close", { id, confirmed: true });
         const git = (args) => exec("git", args, { cwd: w.main, on: w.on });
         if ((await git(["worktree", "remove", w.path])).code !== 0) { kept.push(w.branch); continue; }
@@ -217,8 +363,11 @@ export default class ProjectsMenu extends View {
         removed.push(w.branch);
       }
       setShared("projects.changed", Date.now());
-      notify({ title: `Cleaned up ${removed.length} worktree${removed.length === 1 ? "" : "s"}`, body: kept.length ? `Kept ${kept.join(", ")}: uncommitted changes` : undefined, level: "success" });
-      this.close();
+      if (removed.length || !failed.length) notify({ title: `Cleaned up ${removed.length} worktree${removed.length === 1 ? "" : "s"}`, body: kept.length ? `Kept ${kept.join(", ")}: uncommitted changes` : undefined, level: "success" });
+      if (!failed.length) { this.close(); return; }
+      // Stay open on the ones whose teardown.sh failed: their output, and Remove anyway.
+      this.cleaning = { list: failed, dirty: [], failed: true, anyway: failed.map((w) => w.path) };
+      cx.notify();
     });
   }
 
@@ -227,8 +376,13 @@ export default class ProjectsMenu extends View {
     const button = (id, label, bg, fg, action) => div().id(id).h(28).px(10).flex().items_center().rounded(6).cursor_pointer()
       .bg(bg).text_color(fg).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action).child(label);
     return root.p(12).gap(8)
-      .child(div().font_semibold().text_color(t.foreground).child(`Clean up ${c.list.length} worktree${c.list.length === 1 ? "" : "s"}?`))
-      .child(div().text_size(11.5).text_color(t.muted).child("Their PRs are merged or closed. Removes each worktree and its branch, and closes its spaces."))
+      .child(div().font_semibold().text_color(t.foreground).child(c.failed
+        ? `teardown.sh failed in ${c.list.length} worktree${c.list.length === 1 ? "" : "s"}`
+        : `Clean up ${c.list.length} worktree${c.list.length === 1 ? "" : "s"}?`))
+      .child(div().text_size(11.5).text_color(t.muted).child(c.failed
+        ? "They were kept. Remove anyway deletes them and their branches without it."
+        : "Their PRs are merged or closed. Runs teardown.sh, then removes each worktree and its branch, and closes its spaces."))
+      .when(Boolean(c.failed), (el) => el.child(this.output(t, "c-out", c.list.map((w) => `── ${w.branch}\n${w.output}`).join("\n"))))
       .child(v_flex().gap(1).max_h(150).overflow_y_scroll().text_size(11.5).children(c.list.map((w, i) => {
         const dirty = c.dirty?.includes(w.path);
         return h_flex().id(`c-${i}`).gap(6).items_center()
@@ -239,9 +393,15 @@ export default class ProjectsMenu extends View {
       })))
       .child(h_flex().gap(6).justify_end()
         .child(button("cancel", "Cancel", t.raised, t.foreground, () => this.close()))
-        .when(!c.busy && c.dirty !== null, (el) => el.child(button("go", "Clean up", t.blocked, t.background, (_e, cx) => this.cleanup(cx))))
+        .when(!c.busy && c.dirty !== null, (el) => el.child(button("go", c.failed ? "Remove anyway" : "Clean up", t.blocked, t.background, (_e, cx) => this.cleanup(cx))))
         .when(Boolean(c.busy) || c.dirty === null, (el) => el.child(div().h(28).px(10).flex().items_center().text_color(t.muted)
-          .child(c.busy ? "Cleaning up…" : "Checking…"))));
+          .child(c.busy ? c.status ?? "Cleaning up…" : "Checking…"))));
+  }
+
+  // A script's output: monospace, scrolls.
+  output(t, id, text) {
+    return div().id(id).flex_shrink().min_h(40).max_h(160).overflow_y_scroll().p(6).rounded(5).bg(t.background)
+      .font_family("monospace").text_size(11).text_color(t.muted).child(text || "(no output)");
   }
 
   renderRemoveWorktree(root, t) {
@@ -261,16 +421,21 @@ export default class ProjectsMenu extends View {
         : `Remove ${wt.branch ?? "worktree"}?`))
       .child(v_flex().gap(2).text_size(11.5).text_color(t.muted).children(lines.map((l) => div().child(l))))
       .when(Boolean(wt.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(wt.error)))
+      .when(wt.teardown != null, (el) => el
+        .child(div().text_size(11.5).text_color(t.blocked).child("teardown.sh failed; nothing was removed."))
+        .child(this.output(t, "td-out", wt.teardown)))
       .child(h_flex().gap(6).justify_end()
         .child(button("cancel", "Cancel", t.raised, t.foreground, () => this.close()))
+        .when(!wt.busy && wt.teardown != null, (el) => el
+          .child(button("rm-anyway", "Remove anyway", t.blocked, t.background, (_e, cx) => this.removeWorktree(wt, Boolean(wt.deleteBranch), cx, true))))
         // Cleaning up a finished PR deletes the branch by default; a plain remove keeps it.
-        .when(!wt.busy && !wt.cleanup, (el) => el
+        .when(!wt.busy && wt.teardown == null && !wt.cleanup, (el) => el
           .child(button("rm-branch", "Remove + branch", t.raised, t.blocked, (_e, cx) => this.removeWorktree(wt, true, cx)))
           .child(button("rm", "Remove", t.blocked, t.background, (_e, cx) => this.removeWorktree(wt, false, cx))))
-        .when(!wt.busy && Boolean(wt.cleanup), (el) => el
+        .when(!wt.busy && wt.teardown == null && Boolean(wt.cleanup), (el) => el
           .child(button("rm", "Keep branch", t.raised, t.foreground, (_e, cx) => this.removeWorktree(wt, false, cx)))
           .child(button("rm-branch", "Clean up", t.blocked, t.background, (_e, cx) => this.removeWorktree(wt, true, cx))))
-        .when(Boolean(wt.busy), (el) => el.child(div().h(28).px(10).flex().items_center().text_color(t.muted).child("Removing…"))));
+        .when(Boolean(wt.busy), (el) => el.child(div().h(28).px(10).flex().items_center().text_color(t.muted).child(wt.status ?? "Removing…"))));
   }
 
   renderConfirm(root, t) {
@@ -297,11 +462,13 @@ export default class ProjectsMenu extends View {
       return root.p(10).gap(8)
         .child(div().text_size(11.5).text_color(t.muted).child(this.asking.label))
         .child(Input.new(this.input).h(30).px(8).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background).text_color(t.foreground))
+        .when(Boolean(this.asking.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.asking.error)))
         .child(div().text_size(11).text_color(t.dim).child("↵ save · esc cancel"));
     }
     if (this.confirming) return this.renderConfirm(root, t);
     if (this.removing) return this.renderRemoveWorktree(root, t);
     if (this.cleaning) return this.renderCleanup(root, t);
-    return root.children(this.items());
+    // The sidebar sizes this popup to its rows; scroll if there are more.
+    return root.overflow_y_scroll().children(this.items());
   }
 }

@@ -4,12 +4,13 @@
 // exec runs real processes; a machine name other than null runs locally too, so a "remote"
 // copy is just another folder.
 import { spawn } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 
 export const world = {
-  spaces: [], panes: [], focused: null, props: {}, shared: {}, home: "", env: process.env,
+  spaces: [], panes: [], focused: null, props: {}, shared: {}, home: "", appHome: "", env: process.env,
   machines: [{ name: null, layout: "ready" }],
   agents: [{ name: "Claude", run: ["claude"], installed: true }],
-  runs: [], closed: [], execs: [], errors: [],
+  runs: [], closed: [], opened: [], notes: [], execs: [], errors: [],
 };
 
 // --- gpui-kit / gpui-base: elements accept any chain; hover styles and `when` run. ---
@@ -50,6 +51,7 @@ const track = (p) => {
 };
 export const cx = {
   notify() {},
+  focus_handle() { return { focus() {} }; },
   stop_propagation() {},
   spawn(f) { return track(Promise.resolve().then(() => f(cx))); },
   timer: {
@@ -85,10 +87,19 @@ export const focused = () => world.focused;
 export const machines = () => world.machines;
 export const props = () => world.props;
 export const home = () => world.home;
+export const appHome = () => world.appHome;
+export const readTextFile = (path) => readFile(path, "utf8").catch(() => null);
 export const knownAgents = async () => world.agents;
 export const pickFolder = async () => world.pickFolder ?? null;
 export const shared = (k) => world.shared[k];
 export const setShared = (k, v) => { world.shared[k] = structuredClone(v); };
 export const run = (command, args) => { world.runs.push({ command, args }); };
 export const closeOverlay = (id) => { world.closed.push(id); };
+export const openOverlay = (spec) => { world.opened.push(spec); return `ov${world.opened.length}`; };
+export const notify = (n) => { world.notes.push(n); return "n"; };
+export const writeTextFile = async (path, text, expected) => {
+  if (expected !== null) throw new Error("stub: only creating");
+  await writeFile(path, text, { flag: "wx" });
+  return null;
+};
 export const theme = () => new Proxy({}, { get: () => "#808080" });

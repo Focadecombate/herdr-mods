@@ -9,10 +9,12 @@
 // <scratch>/home/.herdr/worktrees, never ~/.herdr. A fake `gh` first on PATH answers for
 // PRs 1 (same repo), 2 and 3 (forks; 3's head is "main") and issue 7. The scratch dir
 // (under $TMPDIR) holds a bare origin.git, its clone repos/demo, a second clone box/demo
-// standing for a copy on machine "box", and repos/other (no origin). Needs node >= 20.6.
+// standing for a copy on machine "box", and repos/other (no origin). Issue 8's branch exists
+// locally, issue 9's only on origin. app/ stands for ~/.config/herdr-app (repos/<id>/setup.sh),
+// and a fake `claude` writes the arguments it got to ./agent-args. Needs node >= 20.6.
 import { register } from "node:module";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -36,6 +38,7 @@ const env = {
 };
 world.env = env;
 world.home = HOME;
+world.appHome = join(S, "app");
 const sh = (cwd, cmd, ...args) => execFileSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const git = (cwd, ...args) => { try { return sh(cwd, "git", ...args); } catch { return null; } };
 const commit = (cwd, msg) => { writeFileSync(join(cwd, `${msg}.txt`), msg); sh(cwd, "git", "add", "."); sh(cwd, "git", "commit", "-qm", msg); };
@@ -52,9 +55,11 @@ sh(SEED, "git", "switch", "-q", "--detach", "main"); commit(SEED, "fork2"); sh(S
 const FORK2 = git(SEED, "rev-parse", "HEAD");
 sh(SEED, "git", "switch", "-q", "--detach", "main"); commit(SEED, "fork3"); sh(SEED, "git", "push", "-q", "origin", "HEAD:refs/pull/3/head");
 const FORK3 = git(SEED, "rev-parse", "HEAD");
+sh(SEED, "git", "switch", "-qc", "9-remote-issue", "main"); commit(SEED, "issue9"); sh(SEED, "git", "push", "-q", "origin", "9-remote-issue");
 sh(S, "git", "clone", "-q", ORIGIN, DEMO);
 sh(DEMO, "git", "branch", "--no-track", "local-branch", "origin/main");
 sh(DEMO, "git", "switch", "-q", "local-branch"); commit(DEMO, "local"); sh(DEMO, "git", "switch", "-q", "main");
+sh(DEMO, "git", "switch", "-qc", "8-slow-startup"); commit(DEMO, "issue8"); sh(DEMO, "git", "switch", "-q", "main");
 sh(S, "git", "clone", "-q", ORIGIN, BOX);
 sh(S, "git", "init", "-q", "-b", "main", OTHER);
 commit(OTHER, "other");
@@ -67,11 +72,15 @@ case "$1 $2 $3" in
   "pr view 2") echo ${json({ number: 2, headRefName: "patch-1", title: "Fix a typo", isCrossRepository: true })} ;;
   "pr view 3") echo ${json({ number: 3, headRefName: "main", title: "Fork work on main", isCrossRepository: true })} ;;
   "issue view 7"|"issue view https://github.com/acme/demo/issues/7") echo ${json({ number: 7, title: "Crash on start: null config!" })} ;;
+  "issue view 8") echo ${json({ number: 8, title: "Slow startup" })} ;;
+  "issue view 9") echo ${json({ number: 9, title: "Remote issue" })} ;;
   "pr list --state") echo ${json([{ number: 1, title: "Add login", headRefName: "feature/login", isCrossRepository: false, isDraft: false, author: { login: "a" } }])} ;;
   "issue list --state") echo ${json([{ number: 7, title: "Crash on start: null config!", author: { login: "b" } }])} ;;
   *) echo "no such thing: $*" >&2; exit 1 ;;
 esac
 `, { mode: 0o755 });
+
+writeFileSync(join(S, "bin/claude"), `#!/bin/sh\nprintf '%s\\n' "$@" > agent-args\n`, { mode: 0o755 });
 
 // --- driving the dialog --------------------------------------------------------
 world.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "gone", layout: "unavailable" }];
@@ -159,7 +168,7 @@ await test("smart: a name makes a new branch from origin/main, no upstream", asy
   const r = await create(v, { text: "Fix the login bug", prompt: "do it" });
   eq("branch", r.branch, "fix-the-login-bug");
   eq("worktree", info(WT("demo", "fix-the-login-bug")), { exists: true, branch: "fix-the-login-bug", upstream: null, head: MAIN });
-  eq("space.new", r.run, { command: "space.new", args: { folder: WT("demo", "fix-the-login-bug"), machine: null, argv: ["claude"], task: "do it" } });
+  eq("space.new", r.run, { command: "space.new", args: { folder: WT("demo", "fix-the-login-bug"), machine: "", argv: ["claude"], task: "do it" } });
 });
 
 await test("smart: empty source names the branch from the prompt", async () => {
@@ -268,6 +277,64 @@ await test("another machine's copy: worktree in that copy, space.new on that mac
   const r = await create(v, { text: "box task" });
   eq("worktree", git(BOX, "worktree", "list", "--porcelain").includes(WT("demo", "box-task")), true);
   eq("space.new", [r.run.args.machine, r.run.args.folder], ["box", WT("demo", "box-task")]);
+});
+
+await test("issue #8 whose branch exists locally checks it out", async () => {
+  const v = await open({}, DEMO);
+  const r = await create(v, { text: "#8" });
+  eq("preview", r.preview, "Issue #8 · existing branch 8-slow-startup");
+  eq("worktree", info(WT("demo", "8-slow-startup")), { exists: true, branch: "8-slow-startup", upstream: null, head: git(DEMO, "rev-parse", "8-slow-startup") });
+});
+
+await test("issue #9 whose branch is only on origin tracks it", async () => {
+  const v = await open({}, DEMO);
+  const r = await create(v, { text: "#9" });
+  eq("preview", r.preview, "Issue #9 · existing branch origin/9-remote-issue · new local 9-remote-issue tracking it");
+  eq("worktree", info(WT("demo", "9-remote-issue")), { exists: true, branch: "9-remote-issue", upstream: "origin/9-remote-issue", head: git(DEMO, "rev-parse", "origin/9-remote-issue") });
+});
+
+// --- setup.sh ------------------------------------------------------------------
+// What Herdr does with space.new's argv and task: runs argv with the task as its last argument.
+const start = (args) => {
+  try { return { code: 0, out: sh(args.folder, ...args.argv, ...(args.task ? [args.task] : [])) }; }
+  catch (e) { return { code: e.status, out: String(e.stdout) }; }
+};
+await test("setup.sh: only comments runs nothing; a real one runs in the terminal, then the agent gets its task", async () => {
+  const v0 = await open({}, DEMO);
+  const dir = join(world.appHome, "repos", v0.project.same.replace(/\//g, "_"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "setup.sh"), "# nothing yet\n\n#   pnpm install\n");
+  let r = await create(await open({}, DEMO), { text: "setup none", prompt: "hi" });
+  eq("comments only", r.run.args.argv, ["claude"]);
+
+  writeFileSync(join(dir, "setup.sh"), 'echo "$HERDR_MAIN|$HERDR_WORKTREE|$HERDR_BRANCH|$HERDR_PARENT|$PWD" > setup-ran\necho "it\'s set up"\nexit 3\n');
+  const parent = WT("demo", "feature-login");
+  const v = await open({ folder: parent, machine: null, parent });
+  eq("dialog knows", Boolean(v.setup), true);
+  r = await create(v, { text: "setup work", prompt: "first 'message' $HOME" });
+  const at = WT("demo", "setup-work");
+  eq("task kept", r.run.args.task, "first 'message' $HOME");
+  eq("argv ends with the agent", r.run.args.argv.slice(-1), ["claude"]);
+  const ran = start(r.run.args);
+  eq("ran", [ran.code, /it's set up/.test(ran.out), /setup\.sh failed \(exit 3\)/.test(ran.out)], [0, true, true]);
+  eq("vars", readFileSync(join(at, "setup-ran"), "utf8").trim(), `${DEMO}|${at}|setup-work|${parent}|${at}`);
+  eq("agent got the task", readFileSync(join(at, "agent-args"), "utf8"), "first 'message' $HOME\n");
+
+  // No agent: setup, then the shell (Herdr's, after argv ends).
+  const v2 = await open({}, DEMO);
+  v2.agent = null;
+  r = await create(v2, { text: "setup shell" });
+  eq("no task", "task" in r.run.args, false);
+  const ran2 = start(r.run.args);
+  eq("shell", [ran2.code, existsSync(join(WT("demo", "setup-shell"), "setup-ran")), existsSync(join(WT("demo", "setup-shell"), "agent-args"))], [0, true, false]);
+
+  // Skipped this time.
+  const v3 = await open({}, DEMO);
+  v3.skipSetup = true;
+  v3.render();
+  r = await create(v3, { text: "setup skipped", prompt: "go" });
+  eq("skipped", [r.run.args.argv, r.run.args.task], [["claude"], "go"]);
+  rmSync(dir, { recursive: true });
 });
 
 await test("go(): closes the dialog; with Create more, clears and stays", async () => {

@@ -9,7 +9,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import {
   exec, spaces, panes, focused, knownAgents, machines, run, props, closeOverlay, theme, home,
-  pickFolder, shared, setShared,
+  pickFolder, shared, setShared, readTextFile, appHome,
 } from "herdr";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -32,6 +32,28 @@ const branchFor = (task) => {
 };
 const GH_URL = /^https?:\/\/(?:www\.)?github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/(\d+)/;
 const key = (on, path) => `${on ?? ""}|${path}`;
+
+// The user's own per-repo scripts live outside every repo, in ~/.config/herdr-app/repos/<id>/,
+// <id> being the sidebar's repo identity (owner/repo, else the folder name) with "/" as "_".
+// projects-menu's "Setup & teardown…" makes them. Only comments: nothing to run.
+const repoDir = (same) => `${appHome()}/repos/${same.replace(/\//g, "_")}`;
+const runnable = (text) => (text ?? "").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"));
+async function setupScript(same) {
+  const text = same ? await readTextFile(`${repoDir(same)}/setup.sh`).catch(() => null) : null;
+  return runnable(text) ? text : null;
+}
+// Runs setup.sh ($1) in the new space's terminal, so its output shows, then hands over to the
+// agent (the rest of the arguments; Herdr appends the task as the last one). A failed setup
+// still starts the agent; with no agent, Herdr's shell follows.
+const SETUP = [
+  `printf '\\033[2m── setup.sh ──\\033[0m\\n'`,
+  `sh -c "$1" setup.sh; s=$?; shift`,
+  `if [ "$s" -ne 0 ]; then printf '\\033[31msetup.sh failed (exit %s)\\033[0m\\n' "$s"; fi`,
+  `if [ "$#" -gt 0 ]; then exec "$@"; fi`,
+].join("\n");
+const withSetup = (setup, vars, argv) => [
+  "env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`), "sh", "-c", SETUP, "sh", setup, ...argv,
+];
 
 const TABS = [
   { id: "smart", label: "Smart", icon: OWN("sparkles"), placeholder: "Type a name, #1234, branch or GitHub URL" },
@@ -125,6 +147,8 @@ export default class AgentWorktree extends View {
     this.open = null;         // the list shown: project | machine | ref | agent
     this.advanced = false;
     this.createMore = false;
+    this.setup = null;        // the chosen project's setup.sh, when it has something to run
+    this.skipSetup = false;
     this.busy = false;
     this.error = "";
     this.done = "";
@@ -216,8 +240,13 @@ export default class AgentWorktree extends View {
     this.base = null;
     this.open = null;
     this.lookups.clear();
+    this.setup = null;
     if (!project) return;
     const on = project.on;
+    cx.spawn(async (cx) => {
+      const setup = await setupScript(project.same);
+      if (this.project === project) { this.setup = setup; cx.notify(); }
+    });
     cx.spawn(async (cx) => {
       try {
         if (!(key(on, "") in this.homes)) {
@@ -413,7 +442,11 @@ export default class AgentWorktree extends View {
     const branch = this.branchOf(plan);
     switch (plan.kind) {
       case "new": return `New branch ${branch} from ${base}${plan.from === "prompt" ? " (named from the prompt)" : ""}`;
-      case "issue": return `Issue #${plan.number} · new branch ${branch} from ${base}`;
+      case "issue":
+        // Its branch can exist already (made before, or pushed): then that's checked out.
+        if (this.refs.includes(branch)) return `Issue #${plan.number} · existing branch ${branch}`;
+        if (this.refs.includes(`origin/${branch}`)) return `Issue #${plan.number} · existing branch origin/${branch} · new local ${branch} tracking it`;
+        return `Issue #${plan.number} · new branch ${branch} from ${base}`;
       case "pr": return `PR #${plan.number} · ${plan.head}${branch !== plan.head ? ` as ${branch}` : ""} · ${plan.title}`;
       case "existing":
         if (branch !== plan.branch) return `New branch ${branch} from ${plan.remote ?? plan.branch}`;
@@ -533,6 +566,10 @@ export default class AgentWorktree extends View {
         if (exists) throw new Error(`Branch ${branch} already exists. Pick another name.`);
         add = ["worktree", "add", "--no-track", "-b", branch, path, plan.remote ?? plan.branch];
       }
+    } else if (plan.kind === "issue" && exists) {
+      add = ["worktree", "add", path, branch];
+    } else if (plan.kind === "issue" && (await g(["show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`])).ok) {
+      add = ["worktree", "add", "--track", "-b", branch, path, `origin/${branch}`];
     } else {
       if (exists) throw new Error(`Branch ${branch} already exists. Pick another name, or use the Branch tab.`);
       // --no-track: from origin/main, git would make the new branch track main.
@@ -547,9 +584,11 @@ export default class AgentWorktree extends View {
     if (this.parent) setShared(PARENTS, { ...(shared(PARENTS) ?? {}), [path]: this.parent.path });
     setShared("projects.changed", Date.now());
     // Unnamed, so the spaces sidebar nests it under its repo like the shipped worktree mod's.
-    const task = this.prompt.value().trim();
-    if (this.agent) run("space.new", { folder: path, machine: on, argv: this.agent.run, ...(task ? { task } : {}) });
-    else run("space.new", { folder: path, machine: on });
+    const task = this.agent ? this.prompt.value().trim() : "";
+    const setup = this.skipSetup ? null : await setupScript(r.same);
+    const vars = { HERDR_MAIN: r.main, HERDR_WORKTREE: path, HERDR_BRANCH: branch, HERDR_PARENT: this.parent?.path ?? "" };
+    const argv = setup ? withSetup(setup, vars, this.agent?.run ?? []) : this.agent?.run;
+    run("space.new", { folder: path, machine: on ?? "", ...(argv ? { argv } : {}), ...(task ? { task } : {}) });
     return branch;
   }
 
@@ -763,6 +802,24 @@ export default class AgentWorktree extends View {
         : "A child worktree branches from its parent and nests under it in the sidebar."));
   }
 
+  // "Runs setup.sh", with a small switch to skip it this time. Only when the project has one.
+  setupSection(t) {
+    const on = !this.skipSetup;
+    return h_flex().id("setup").gap(8).items_center().cursor_pointer().text_size(12).text_color(t.dim)
+      .on_click((_e, cx) => { this.skipSetup = !this.skipSetup; cx.notify(); })
+      .child(this.switch(t, on, 26, 15))
+      .child(div().flex_none().child(on ? "Runs setup.sh" : "Skips setup.sh"))
+      .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).child(on ? "before the agent, in its terminal" : "this time"));
+  }
+
+  switch(t, on, w, h) {
+    const knob = h - 6;
+    return h_flex().w(w).h(h).px(2).flex_none().items_center().rounded(h / 2).border(1)
+      .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.raised)
+      .when(on, (el) => el.justify_end())
+      .child(div().size(knob).rounded(knob / 2).bg(on ? t.accent_foreground : t.muted));
+  }
+
   advancedSection(t) {
     return v_flex().gap(14)
       .child(h_flex().id("advanced").gap(8).items_center().cursor_pointer().text_size(13).text_color(t.foreground)
@@ -780,10 +837,7 @@ export default class AgentWorktree extends View {
     const on = this.createMore;
     const toggle = h_flex().id("create-more").gap(10).items_center().cursor_pointer()
       .on_click((_e, cx) => { this.createMore = !this.createMore; cx.notify(); })
-      .child(h_flex().w(34).h(20).px(2).flex_none().items_center().rounded(10).border(1)
-        .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.raised)
-        .when(on, (el) => el.justify_end())
-        .child(div().size(14).rounded(7).bg(on ? t.accent_foreground : t.muted)))
+      .child(this.switch(t, on, 34, 20))
       .child(div().text_size(13).text_color(t.muted).child("Create more"));
     const ready = Boolean(this.project) && !this.busy;
     const button = h_flex().id("create").h(36).pl(14).pr(8).gap(10).items_center().rounded(8)
@@ -812,6 +866,7 @@ export default class AgentWorktree extends View {
         .child(this.copySection(t))
         .child(this.sourceSection(t))
         .child(this.agentSection(t))
+        .when(Boolean(this.setup), (el) => el.child(this.setupSection(t)))
         .child(this.advancedSection(t)))
       .child(v_flex().px(24)
         .when(Boolean(status), (el) => el.child(div().pt(10).text_size(12.5).text_color(status[1]).child(status[0])))
