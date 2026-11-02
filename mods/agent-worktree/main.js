@@ -16,6 +16,8 @@ const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const OWN = (name) => `mods/agent-worktree/${name}.svg`;
 // Notes on worktrees, by checkout path; the projects tree shows them. No NUL in keys.
 const NOTES = "projects.notes";
+// { [childWorktreePath]: parentWorktreePath }: the projects sidebar nests children under parents.
+const PARENTS = "projects.parents";
 
 // A checkout's folder name: the branch with anything but [A-Za-z0-9._-] as "-".
 const pathSlug = (s) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -35,6 +37,16 @@ const TABS = [
   { id: "branch", label: "Branch", icon: ICON("git-branch"), placeholder: "An existing branch: main, origin/feature…" },
   { id: "name", label: "Name", icon: OWN("a-large-small"), placeholder: "A name for the new branch" },
 ];
+
+// `git worktree list --porcelain` as [{ path, branch }], without bare or prunable ones.
+function parseWorktrees(out) {
+  return out.split(/\n\n+/).map((block) => {
+    const lines = block.split("\n");
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+    if (!path || lines.some((l) => l === "bare" || l.startsWith("prunable"))) return null;
+    return { path, branch: lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null };
+  }).filter(Boolean);
+}
 
 async function git(cwd, args, on) {
   const r = await exec("git", args, { cwd, on });
@@ -77,6 +89,11 @@ export default class AgentWorktree extends View {
     this.want = p.folder
       ? { folder: p.folder, on: p.machine ?? null }
       : { folder: focused()?.cwd || (space && place(space)) || null, on: space?.machine ?? null };
+    // The parent worktree: the one given (a worktree's + in the sidebar), else the one the
+    // focused terminal is in. A child branches from its parent's branch.
+    this.wantParent = p.parent ?? (p.folder ? null : this.want.folder);
+    this.worktrees = [];      // the project's other worktrees: [{ path, branch }]
+    this.parent = null;       // one of them, or null
     this.projects = [];       // [{ on, main, name, parent }]
     this.project = undefined; // undefined: looking, null: none
     this.homes = {};          // machine -> home folder
@@ -163,14 +180,24 @@ export default class AgentWorktree extends View {
           this.homes[key(on, "")] = on ? (await exec("sh", ["-c", 'printf %s "$HOME"'], { on })).stdout.trim() : home();
         }
         const g = (args) => git(project.main, args, on);
-        const [refs, origin, head] = await Promise.all([
+        const [refs, origin, head, wts] = await Promise.all([
           g(["for-each-ref", "--format=%(refname:short)", "--sort=-committerdate", "refs/heads", "refs/remotes/origin"]),
           g(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
           g(["rev-parse", "--abbrev-ref", "HEAD"]),
+          g(["worktree", "list", "--porcelain"]),
         ]);
         if (this.project !== project) return;
         this.refs = refs.ok ? refs.out.split("\n").filter((r) => r && r !== "origin" && r !== "origin/HEAD") : [];
         this.base = origin.ok && origin.out ? origin.out : head.ok && head.out ? head.out : "HEAD";
+        this.worktrees = wts.ok ? parseWorktrees(wts.out).filter((w) => w.path !== project.main) : [];
+        const inside = (at, dir) => at === dir || at.startsWith(dir + "/");
+        const want = this.wantParent;
+        this.wantParent = null; // only for the first project shown
+        this.parent = null;
+        if (want) {
+          const found = this.worktrees.filter((w) => inside(want, w.path)).sort((a, b) => b.path.length - a.path.length)[0];
+          if (found) this.setParent(found);
+        }
         if (machineChanged || !this.agents.length) {
           this.agents = await installed(await knownAgents({ on }), on);
           if (!this.agent || !this.agents.some((a) => a.name === this.agent.name)) this.agent = this.agents[0] ?? null;
@@ -231,6 +258,13 @@ export default class AgentWorktree extends View {
     this.plan = plan;
     this.error = "";
     cx.notify();
+  }
+
+  // A child starts from its parent's branch; no parent, from the default branch again.
+  setParent(w) {
+    this.parent = w;
+    if (w?.branch) { this.base = w.branch; this.advanced = true; }
+    this.open = null;
   }
 
   source() { return this.sources[this.tab].value(); }
@@ -466,6 +500,8 @@ export default class AgentWorktree extends View {
 
     const note = this.note.value().trim();
     if (note) setShared(NOTES, { ...(shared(NOTES) ?? {}), [path]: note });
+    if (this.parent) setShared(PARENTS, { ...(shared(PARENTS) ?? {}), [path]: this.parent.path });
+    setShared("projects.changed", Date.now());
     // Unnamed, so the spaces sidebar nests it under its repo like the shipped worktree mod's.
     const task = this.prompt.value().trim();
     if (this.agent) run("space.new", { folder: path, machine: on, argv: this.agent.run, ...(task ? { task } : {}) });
@@ -655,6 +691,33 @@ export default class AgentWorktree extends View {
           .text_size(13.5).text_color(t.foreground).child(Textarea.new(this.prompt).w_full()))));
   }
 
+  parentSection(t) {
+    const w = this.parent;
+    const tilde = (path) => path.replace(this.homes[key(this.project?.on ?? null, "")] ?? "\u0001", "~");
+    const opts = [null, ...this.worktrees];
+    return v_flex().gap(6)
+      .child(this.label(t, "Parent worktree"))
+      .child(this.field(t, "parent", this.worktrees.length ? "parent" : null, [
+        svg(ICON("git-branch")).size(14).flex_none().text_color(w ? t.muted : t.dim),
+        div().flex_none().text_color(w ? t.foreground : t.dim).child(w ? w.branch ?? "detached" : this.worktrees.length ? "No parent" : "No other worktrees"),
+        div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(w ? tilde(w.path) : ""),
+        ...(this.worktrees.length ? [svg(ICON("chevron-down")).size(14).flex_none().text_color(t.dim)] : []),
+      ]))
+      .when(this.open === "parent", (el) => el.child(this.list(t, "parent-list", opts.map((x, i) =>
+        this.row(t, `parent-${i}`, x === w, [
+          svg(ICON("git-branch")).size(13).flex_none().text_color(x ? t.muted : t.dim),
+          div().flex_none().text_color(x ? t.foreground : t.muted).child(x ? x.branch ?? "detached" : "No parent"),
+          div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(x ? tilde(x.path) : ""),
+        ], (_e, cx) => {
+          if (x) this.setParent(x);
+          else { this.parent = null; this.open = null; this.select(this.project, cx); }
+          cx.notify();
+        })))))
+      .child(div().text_size(11.5).text_color(t.dim).child(w
+        ? `Branches from ${w.branch ?? "its parent"} and nests under it in the projects sidebar.`
+        : "A child worktree branches from its parent and nests under it in the sidebar."));
+  }
+
   advancedSection(t) {
     return v_flex().gap(14)
       .child(h_flex().id("advanced").gap(8).items_center().cursor_pointer().text_size(13).text_color(t.foreground)
@@ -662,6 +725,7 @@ export default class AgentWorktree extends View {
         .child("Advanced")
         .child(svg(this.advanced ? OWN("chevron-up") : ICON("chevron-down")).size(14).text_color(t.muted)))
       .when(this.advanced, (el) => el.child(v_flex().gap(14).pl(4)
+        .child(this.parentSection(t))
         .child(v_flex().gap(6).child(this.label(t, "Branch name")).child(this.input(t, "branch-name", this.branchName)))
         .child(v_flex().gap(6).child(this.label(t, "Note")).child(this.input(t, "note", this.note))
           .child(div().text_size(11.5).text_color(t.dim).child("Shown under the worktree in the projects sidebar.")))));

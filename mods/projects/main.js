@@ -265,6 +265,25 @@ export default class Projects extends View {
       .when(Boolean(note), (el) => el.child(div().flex_none().text_size(10.5).text_color(note[1]).child(note[0])));
   }
 
+  // Worktrees nest under the worktree they were made from (shared "projects.parents",
+  // written by the agent-worktree dialog). A missing parent puts the child at the top.
+  nested(p, t) {
+    const parents = shared("projects.parents") ?? {};
+    const paths = new Set(p.rows.map((r) => r.path));
+    const parentOf = (r) => (!r.main && paths.has(parents[r.path]) && parents[r.path] !== r.path ? parents[r.path] : null);
+    const kids = (path) => p.rows.filter((r) => parentOf(r) === path);
+    const seen = new Set();
+    const branch = (r) => {
+      if (seen.has(r.path)) return null; // a cycle in hand-edited state
+      seen.add(r.path);
+      const children = kids(r.path).map(branch).filter(Boolean);
+      return v_flex()
+        .child(this.worktreeRow(p, r, p.rows.indexOf(r), t))
+        .when(children.length > 0, (el) => el.child(v_flex().ml(14).pl(4).border_l(1).border_color(t.border).children(children)));
+    };
+    return p.rows.filter((r) => !parentOf(r)).map(branch).filter(Boolean);
+  }
+
   worktreeRow(p, r, i, t) {
     const lead = this.statusIcon(r.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(r.space ? t.muted : t.dim));
     // A note from the agent-worktree dialog stands in when there's no PR.
@@ -285,7 +304,12 @@ export default class Projects extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
           .when(Boolean(r.ins || r.del), (el) => el.child(h_flex().flex_none().gap(4).text_size(11)
             .child(div().text_color(t.ansi2).child(`+${r.ins}`))
-            .child(div().text_color(t.ansi1).child(`−${r.del}`)))))
+            .child(div().text_color(t.ansi1).child(`−${r.del}`))))
+          // A child worktree: branches from this one and nests under it.
+          .when(!p.other && !r.main, (el) => el.child(div().id(`child-${p.id}-${i}`).flex_none().p(2).rounded(5).text_color(t.dim)
+            .hover((s) => s.bg(t.raised).text_color(t.foreground))
+            .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: r.path, machine: p.on, parent: r.path } }); })
+            .child(svg(ICON("plus")).size(12)))))
         .when(Boolean(r.pr || sub), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
           .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, p.on, t)))
           .when(Boolean(sub), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sub))))))
@@ -313,7 +337,7 @@ export default class Projects extends View {
           .hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: p.main, machine: p.on } }); })
           .child(svg(ICON("plus")).size(13)))))
-      .when(!folded, (el) => el.children(p.rows.map((r, i) => this.worktreeRow(p, r, i, t))));
+      .when(!folded, (el) => el.children(this.nested(p, t)));
   }
 
   // A folder's +: pick a repo on this computer, open a space in it, and file it here.
