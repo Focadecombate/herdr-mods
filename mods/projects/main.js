@@ -349,6 +349,7 @@ export default class Projects extends View {
     const labels = shared("projects.labels") ?? {};
     for (const p of joined) {
       p.label = names[p.same] ?? null;
+      p.repoName = p.name;
       if (p.label) p.name = p.label;
       for (const r of p.rows) r.label = labels[r.path] ?? null;
     }
@@ -510,7 +511,7 @@ export default class Projects extends View {
         .hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.fold(p.id, cx))
         .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
-          id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on, same: p.same, label: p.label,
+          id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on, same: p.same, label: p.label, repoName: p.repoName,
           cleanup: p.rows.filter(done).map((r) => ({ ...this.wt(r), pr: r.pr.number, state: r.pr.state })),
           spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
           agents: p.rows.reduce((n, r) => n + r.agents.length, 0),

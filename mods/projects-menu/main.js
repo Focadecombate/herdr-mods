@@ -90,16 +90,17 @@ export default class ProjectsMenu extends View {
         }, { icon: "x", danger: true }),
       ].filter(Boolean);
     }
-    // Names shown in the sidebar only: projects by repo, worktrees by folder. Empty resets.
-    const rename = (key, id, current, cx) => this.ask(cx, "Name shown in the sidebar (empty: the default)", current ?? "", (name) => {
+    // Names shown in the sidebar only: projects by repo, worktrees by folder. The box starts
+    // with the name shown now; empty, or the default name, goes back to the default.
+    const rename = (key, id, current, fallback, cx) => this.ask(cx, "Name shown in the sidebar (empty: the default)", current ?? fallback ?? "", (name) => {
       const all = { ...(shared(key) ?? {}) };
-      if (name.trim()) all[id] = name.trim(); else delete all[id];
+      if (name.trim() && name.trim() !== fallback) all[id] = name.trim(); else delete all[id];
       setShared(key, all);
     }, true);
     if (p.kind === "worktree" && p.worktree) {
       const wt = p.worktree;
       return [
-        this.item("rename-wt", "Rename…", (cx) => rename("projects.labels", wt.path, wt.label, cx), { icon: "square-pen" }),
+        this.item("rename-wt", "Rename…", (cx) => rename("projects.labels", wt.path, wt.label, wt.branch, cx), { icon: "square-pen" }),
         // The confirm needs more room than this two-item menu: reopen at its size.
         this.item("remove-wt", "Remove worktree…", () => {
           this.close();
@@ -115,7 +116,7 @@ export default class ProjectsMenu extends View {
       const current = ids.map((id) => s.of[id]).find((v) => v !== undefined);
       const parent = proj.on ? null : proj.main.split("/").slice(0, -1).join("/");
       return [
-        proj.same ? this.item("rename-p", "Rename…", (cx) => rename("projects.names", proj.same, proj.label, cx), { icon: "square-pen" }) : null,
+        proj.same ? this.item("rename-p", "Rename…", (cx) => rename("projects.names", proj.same, proj.label, proj.repoName ?? proj.name, cx), { icon: "square-pen" }) : null,
         ...s.folders.map((f) => this.item(`to-${f.id}`, f.name, () => {
           const n = read(); setAll(n, f.id); write(n); this.close();
         }, { icon: "folder", check: current === f.id })),
