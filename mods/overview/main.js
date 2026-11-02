@@ -1,8 +1,8 @@
 // Overview: what's happening across every project and machine, in one dialog. Machines
 // (this computer and every non-temporary one in machines()) each get a card with CPU,
 // memory, load, disk and top processes, polled every 3s while the dialog is open, plus
-// their agents by status. Below, the agents that need you, are working or are done, and
-// the open PRs, from shared "projects.index" (written by the projects mod). Opened by the
+// their agents by status. Below, the agents that need you (and worktrees whose PR's CI
+// fails), are working or are done, and the open PRs with their CI, from shared "projects.index" (written by the projects mod). Opened by the
 // projects header's activity button, or `herdr-app do mod.open --name overview`.
 
 import { View, div, svg } from "gpui-kit";
@@ -217,6 +217,34 @@ export default class Overview extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(a.title ?? ""));
   }
 
+  // A PR's jobs as counts per state ("2 ✓ 4 ✗ 1 …"), in their colors.
+  jobCounts(pr, t) {
+    const marks = [["pass", "✓", t.ansi2], ["fail", "✗", t.ansi1], ["pending", "…", t.ansi3], ["skipped", "–", t.dim]];
+    const jobs = pr.jobs ?? [];
+    return h_flex().flex_none().gap(6).text_size(11)
+      .children(marks.map(([s, mark, color]) => [jobs.filter((j) => j.state === s).length, mark, color]).filter(([n]) => n)
+        .map(([n, mark, color]) => div().text_color(color).child(`${n} ${mark}`)));
+  }
+
+  // A worktree whose PR's CI fails: its failing jobs; a click opens the PR's checks.
+  ciRow(entry, i, t) {
+    const pr = entry.pr;
+    const failing = (pr.jobs ?? []).filter((j) => j.state === "fail").map((j) => j.name);
+    return h_flex().id(`ci-${i}`).h(34).px(10).gap(9).items_center().rounded(7).cursor_pointer()
+      .bg(t.raised).border_l(2).border_color(t.ansi1)
+      .hover((el) => el.bg(t.hover))
+      .on_click(() => { if (pr.url) exec("xdg-open", [`${pr.url}/checks`]); })
+      .child(svg(ICON("x")).size(12).flex_none().text_color(t.ansi1))
+      .child(h_flex().flex_none().max_w(320).gap(5).items_center().min_w(0)
+        .child(div().flex_none().font_semibold().text_color(t.foreground).child(entry.project))
+        .child(div().flex_none().text_color(t.dim).child("›"))
+        .child(div().min_w(0).truncate().text_color(t.muted).child(entry.branch ?? "")))
+      .when(Boolean(entry.machine), (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(11).text_color(t.dim)
+        .child(svg(ICON("server")).size(10)).child(entry.machine)))
+      .child(div().flex_none().text_color(t.ansi1).child(`#${pr.number} CI failing`))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(failing.join(", ")));
+  }
+
   prRow(entry, i, t) {
     const pr = entry.pr;
     const color = pr.state === "DRAFT" ? t.dim : t.ansi2;
@@ -229,6 +257,7 @@ export default class Overview extends View {
       .hover((el) => el.bg(t.hover))
       // The PR in the browser here: gh asks for its URL where the worktree is.
       .on_click((_e, cx) => cx.spawn(async () => {
+        if (pr.url) { exec("xdg-open", [pr.url]); return; }
         const r = await exec("gh", ["pr", "view", String(pr.number), "--json", "url", "--jq", ".url"], { cwd: entry.path, on: entry.machine }).catch(() => null);
         if (r?.code === 0 && r.stdout.trim()) exec("xdg-open", [r.stdout.trim()]);
         else if (entry.space) { run("space.select", { id: entry.space }); this.close(); }
@@ -236,6 +265,7 @@ export default class Overview extends View {
       .child(svg("mods/projects/pr.svg").size(12).flex_none().text_color(color))
       .child(div().flex_none().text_color(color).child(`#${pr.number}`))
       .when(Boolean(check), (el) => el.child(check))
+      .when(Boolean(pr.jobs?.length), (el) => el.child(this.jobCounts(pr, t)))
       .child(h_flex().flex_none().max_w(280).gap(5).items_center().min_w(0)
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(entry.project))
         .child(div().flex_none().text_color(t.dim).child("›"))
@@ -253,9 +283,10 @@ export default class Overview extends View {
     const by = (status) => pairs.filter((p) => p.a.status === status);
     const blocked = by("blocked"), working = by("working"), done = by("done");
     const prs = index.filter((e) => e.pr && (e.pr.state === "OPEN" || e.pr.state === "DRAFT"));
+    const failing = prs.filter((e) => e.pr.ci === "fail");
     const summary = [
       `${working.length} agent${working.length === 1 ? "" : "s"} working`,
-      `${blocked.length} need${blocked.length === 1 ? "s" : ""} you`,
+      `${blocked.length + failing.length} need${blocked.length + failing.length === 1 ? "s" : ""} you`,
       `${index.length} worktree${index.length === 1 ? "" : "s"}`,
       `${prs.length} open PR${prs.length === 1 ? "" : "s"}`,
     ].join(" · ");
@@ -266,7 +297,7 @@ export default class Overview extends View {
       .child(h_flex().px(24).pt(20).pb(12).gap(12).items_center().border_b(1).border_color(t.border)
         .child(svg("mods/overview/activity.svg").size(18).flex_none().text_color(t.accent))
         .child(div().flex_none().font_semibold().text_size(17).child("Overview"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(blocked.length ? t.blocked : t.muted).child(summary))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(blocked.length || failing.length ? t.blocked : t.muted).child(summary))
         .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc"))
         .child(div().id("close").flex_none().p(4).rounded(6).cursor_pointer().text_color(t.dim)
           .hover((s) => s.bg(t.raised).text_color(t.foreground))
@@ -280,7 +311,10 @@ export default class Overview extends View {
           .child(div().text_size(11.5).font_semibold().text_color(t.dim).child("ACTIVITY"))
           .when(index.length === 0, (el) => el.child(div().text_size(12).text_color(t.dim)
             .child("Nothing from the projects mod yet: it publishes the worktree index while it's in the layout.")))
-          .child(this.section("Needs you", blocked.length, t.blocked, blocked.map(({ e, a }, i) => this.agentRow(e, a, i, t, true)), t, "Nobody's waiting on you."))
+          .child(this.section("Needs you", blocked.length + failing.length, t.blocked, [
+            ...blocked.map(({ e, a }, i) => this.agentRow(e, a, i, t, true)),
+            ...failing.map((e, i) => this.ciRow(e, i, t)),
+          ], t, "Nobody's waiting on you, and no open PR's CI is failing."))
           .child(this.section("Working", working.length, t.working, working.map(({ e, a }, i) => this.agentRow(e, a, i, t, false)), t, "No agent is working."))
           .child(this.section("Done, recently", done.length, t.done, done.map(({ e, a }, i) => this.agentRow(e, a, i, t, false)), t, "Nothing finished unseen."))
           .child(this.section("Open PRs", prs.length, t.ansi2, prs.map((e, i) => this.prRow(e, i, t)), t, "No open PRs."))));

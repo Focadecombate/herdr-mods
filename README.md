@@ -7,6 +7,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | --- | --- |
 | `agent-worktree` | **Alt+N**, or a project's **+**: Orca-style Create worktree dialog. Pick the project (any repo with an open space, or a folder), the machine, and where the branch comes from: Smart reads a name, `#1234` (PR or issue via `gh`), an existing or `origin/` branch, or a GitHub URL; GitHub, Branch and Name tabs force one reading. New branches start from the base-ref chip (default `origin/HEAD`). Optional agent and first prompt; Advanced sets the branch name and a note the projects tree shows. Creates the worktree under `~/.herdr/worktrees/<repo>/<branch>` and opens a space on it with the agent. Ctrl+Enter creates; "Create more" keeps the dialog open. |
 | `projects` | Sidebar tree: (folders →) projects → worktrees → agents. Status per worktree and agent, uncommitted `+ins −del`, PR number, state and CI from `gh` (click to open). Quiet agents fade. Collapses to a rail with the sidebar. Also names tabs after their work (`autotitle.js`): `Esteira › FOC-149 › Weekly CI digests`. |
+| | Per worktree: CI per job under its PR (click a job for its log), `↑ahead ↓behind`, **Resume <agent>** on closed worktrees (`claude --continue`, `opencode --continue`), **Create PR** for pushed branches, **Clean up** for merged ones. Repo icons from the repo or its GitHub org. |
 | `projects-menu` | The popup for the Projects tree's folders: right-click a project to move it into a folder (or make one) or remove it (closes its spaces; files stay), right-click a folder to rename or delete it, or the folder button in the header for a new one. A folder named with a path (`~/projects/acme`) collects every project under it. |
 | `jump` | **Alt+G**: search every worktree and agent on every machine; agents waiting on you first. Enter switches to it, or opens a space. |
 | `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
@@ -17,6 +18,18 @@ Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-au
 panel beside Files and Changes (**Alt+A** or the clock in the Projects header; install that
 mod from its repo). `keys.json` binds Alt+N to the dialog, and Shift+Enter in terminals to
 Esc+Enter, which Claude Code reads as a line break (through tmux too).
+
+## Per-repo setup and teardown
+
+Right-click a project → **Setup & teardown…** makes `~/.config/herdr-app/repos/<owner_repo>/setup.sh`
+and `teardown.sh` (outside the repo, never committed). Setup runs in each new worktree's terminal
+before its agent; teardown runs before a worktree is removed. Both get `HERDR_MAIN`,
+`HERDR_WORKTREE`, `HERDR_BRANCH` and `HERDR_PARENT`.
+
+## Tests
+
+`node mods/agent-worktree/test/harness.mjs` and `node mods/projects-menu/test/harness.mjs` run the
+create and remove paths against scratch repos with real git (gh and Herdr stubbed).
 
 ## Install
 

@@ -1,7 +1,7 @@
 // Jump: a quick switcher over every worktree and agent. Opened with `mod.open:jump`
 // (Alt+G) as a dialog. Items come from shared "projects.index" (written by the projects
 // sidebar), topped up from spaces() and agents() for anything the index doesn't list
-// yet. Type to filter (every word must appear; prefix and word-start matches rank
+// yet; spaces on a checkout the index lists join its item. Open PRs carry a CI mark. Type to filter (every word must appear; prefix and word-start matches rank
 // first), ↑/↓ to move, Enter or a click to go, Esc to close. With nothing typed:
 // blocked agents first, then spaces by how recently they changed, then the rest.
 
@@ -68,38 +68,44 @@ function collect() {
   const index = shared(INDEX);
   for (const e of Array.isArray(index) ? index : []) {
     if (!e?.path) continue;
-    const space = e.space && byId.has(e.space) ? e.space : null;
+    // Every space showing this checkout belongs to this one item (two spaces on the
+    // same checkout are one worktree); it switches to the active one, else the first.
+    const ids = [...new Set([...(e.spaces ?? []), e.space].filter((id) => id && byId.has(id)))];
+    const space = ids.find((id) => byId.get(id).active) ?? ids[0] ?? null;
     const wt = {
       kind: "worktree", key: `w|${e.machine ?? ""}|${e.path}`, project: e.project ?? e.path.split("/").at(-1),
-      branch: e.branch ?? "", machine: e.machine ?? null, path: e.path, space, pr: e.pr ?? null,
+      branch: e.branch ?? "", machine: e.machine ?? null, path: e.path, space, spaces: ids, pr: e.pr ?? null,
       main: Boolean(e.main), agents: [],
     };
-    if (space) seenSpaces.add(space);
+    for (const id of ids) seenSpaces.add(id);
     wt.agents = (e.agents ?? []).filter((a) => a?.terminal).map((a) => agentItem(wt, a));
     worktrees.push(wt);
   }
-  // Spaces the index doesn't know (it lags, or isn't there yet): one worktree each.
+  // Spaces the index doesn't know (it lags, or isn't there yet): joined to the indexed
+  // worktree at the same folder on the same machine, else one worktree each.
+  const byPlace = new Map(worktrees.map((w) => [`${w.machine ?? ""}|${w.path}`, w]));
   for (const s of all) {
     if (seenSpaces.has(s.id)) continue;
     seenSpaces.add(s.id);
     const path = place(s);
+    const same = byPlace.get(`${s.machine ?? ""}|${path}`);
+    if (same) { same.spaces.push(s.id); same.space ??= s.id; continue; }
     worktrees.push({
       kind: "worktree", key: `s|${s.id}`, project: s.name, branch: s.branch ?? "", machine: s.machine ?? null,
-      path, space: s.id, pr: null, main: false, agents: [],
+      path, space: s.id, spaces: [s.id], pr: null, main: false, agents: [],
     });
   }
   // Live agents not listed yet go under their space's worktree.
-  const bySpace = new Map(worktrees.filter((w) => w.space).map((w) => [w.space, w]));
+  const bySpace = new Map(worktrees.flatMap((w) => w.spaces.map((id) => [id, w])));
   for (const a of live.values()) {
     if (seenAgents.has(a.address)) continue;
     const wt = bySpace.get(a.space);
     if (wt) wt.agents.push(agentItem(wt, liveAgent(a)));
   }
   for (const wt of worktrees) {
-    const s = byId.get(wt.space);
     wt.status = worst(wt.agents);
-    wt.active = Boolean(s?.active);
-    wt.recency = recency(s);
+    wt.active = wt.spaces.some((id) => byId.get(id)?.active);
+    wt.recency = Math.max(0, ...wt.spaces.map((id) => recency(byId.get(id))));
     wt.hay = [wt.project, wt.branch, wt.machine ?? "", wt.pr ? `#${wt.pr.number} ${wt.pr.title ?? ""}` : ""].join(" ").toLowerCase();
     for (const a of wt.agents) {
       a.recency = recency(byId.get(a.space));
@@ -179,6 +185,12 @@ export default class Jump extends View {
     this.top = Math.max(0, Math.min(this.top, n - this.fits));
   }
 
+  // A PR's CI as a small mark: ✓, ✗ or … in its color; nothing without checks.
+  ciMark(t, ci) {
+    const mark = { pass: ["✓", t.ansi2], fail: ["✗", t.ansi1], pending: ["…", t.ansi3] }[ci];
+    return mark ? div().flex_none().text_size(11).text_color(mark[1]).child(mark[0]) : null;
+  }
+
   dot(t, status) {
     return div().w(10).flex_none().text_size(10).text_color(status ? t[status] ?? t.dim : t.dim)
       .child(status ? "●" : "");
@@ -201,6 +213,7 @@ export default class Jump extends View {
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(item.branch))))
         .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11.5)
           .text_color(pr.state === "MERGED" ? t.ansi5 : pr.state === "CLOSED" ? t.dim : t.ansi2).child(`#${pr.number}`)))
+        .when(Boolean(pr && (pr.state === "OPEN" || pr.state === "DRAFT") && this.ciMark(t, pr.ci)), (el) => el.child(this.ciMark(t, pr.ci)))
         .when(Boolean(item.machine), (el) => el.child(div().flex_none().max_w(140).truncate().text_size(11.5).text_color(t.dim).child(item.machine)))
         .when(!item.space, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("open")));
     }
