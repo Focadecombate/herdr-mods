@@ -9,7 +9,9 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `projects` | Sidebar tree: projects → worktrees → agents. Status per worktree and agent, uncommitted `+ins −del`, PR number, state and CI from `gh` (click to open). Quiet agents fade. Collapses to a rail with the sidebar. Also names tabs after their work (`autotitle.js`): `Esteira › FOC-149 › Weekly CI digests`. |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
-Agents. `keys.json` binds Alt+N to the dialog, and Shift+Enter in terminals to
+Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-automations)
+panel beside Files and Changes (**Alt+A** or the clock in the Projects header; install that
+mod from its repo). `keys.json` binds Alt+N to the dialog, and Shift+Enter in terminals to
 Esc+Enter, which Claude Code reads as a line break (through tmux too).
 
 ## Install

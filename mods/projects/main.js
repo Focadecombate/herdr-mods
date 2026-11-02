@@ -7,7 +7,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, agents, exec, run, theme, openOverlay, layout } from "herdr";
+import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 
 const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
@@ -24,6 +24,14 @@ function find(node, id) {
 }
 // The sidebar's rail goes by its width, as in the shipped mods (the toggle shrinks it to 44px).
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+// The herdr-automations panel (a block in the panel stack, beside Files and Changes):
+// shown, or hidden when it already is, as the tab bar does for those two.
+function toggleAutomations() {
+  const panel = find(layout(), "panel"), body = find(layout(), "panel-body");
+  if (!body?.children?.some((c) => c.id === "automations")) return;
+  if (panel && !panel.hidden && body.active === "automations") run("layout.hide", { id: "panel" });
+  else { run("layout.select", { stack: "panel-body", child: "automations" }); run("layout.show", { id: "panel" }); }
+}
 const worst = (statuses) => statuses.reduce((w, s) => ((RANK[s] ?? 4) < (RANK[w] ?? 4) ? s : w), null);
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -97,6 +105,8 @@ export default class Projects extends View {
     cx.timer.every(60000, (cx) => this.refreshPRs(cx));
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
     this.titles = new AutoTitle();
+    // keys.json: "alt-a": "projects.automations".
+    cx.spawn(async () => { for (;;) { if ((await nextCommand()) === "automations") toggleAutomations(); } });
     cx.timer.every(3000, (cx) => {
       if (this.titling) return;
       this.titling = true;
@@ -298,7 +308,11 @@ export default class Projects extends View {
     const projects = this.model();
     if (narrow()) return this.rail(projects, t);
     return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
-      .child(h_flex().h(30).px(8).items_center().text_size(11.5).text_color(t.dim).child("Projects"))
+      .child(h_flex().h(30).px(8).items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child("Projects"))
+        .when(Boolean(find(layout(), "panel-body")?.children?.some((c) => c.id === "automations")), (el) => el.child(
+          div().id("automations").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+            .on_click(() => toggleAutomations())
+            .child(svg(ICON("clock")).size(13)))))
       .children(projects.map((p) => this.project(p, t)))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }

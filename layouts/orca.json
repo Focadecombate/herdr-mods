@@ -128,6 +128,13 @@
                       "content": {
                         "mod": "changes"
                       }
+                    },
+                    {
+                      "type": "block",
+                      "id": "automations",
+                      "content": {
+                        "mod": "automations"
+                      }
                     }
                   ],
                   "active": "files"
