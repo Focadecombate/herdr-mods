@@ -6,7 +6,8 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | Mod | What it does |
 | --- | --- |
 | `agent-worktree` | **Alt+N**: a task, a branch (from the task unless you type one) and an agent. Creates the worktree under `~/.herdr/worktrees/<repo>/<branch>`, opens a space on it and starts the agent with the task as its first message. |
-| `projects` | Sidebar tree: projects → worktrees → agents. Status per worktree and agent, uncommitted `+ins −del`, PR number, state and CI from `gh` (click to open). Quiet agents fade. Collapses to a rail with the sidebar. Also names tabs after their work (`autotitle.js`): `Esteira › FOC-149 › Weekly CI digests`. |
+| `projects` | Sidebar tree: (folders →) projects → worktrees → agents. Status per worktree and agent, uncommitted `+ins −del`, PR number, state and CI from `gh` (click to open). Quiet agents fade. Collapses to a rail with the sidebar. Also names tabs after their work (`autotitle.js`): `Esteira › FOC-149 › Weekly CI digests`. |
+| `projects-menu` | The popup for the Projects tree's folders: right-click a project to move it into a folder (or make one), right-click a folder to rename or delete it, or the folder button in the header for a new one. A folder named with a path (`~/projects/acme`) collects every project under it. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and

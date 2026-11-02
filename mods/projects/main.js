@@ -4,11 +4,14 @@
 // Spaces outside git go under "Other". Click a worktree to show it (a space is made for
 // one without), a PR to open it in the browser, an agent to focus it, a project to fold
 // it; + starts an agent in a new worktree of that project (the agent-worktree dialog).
+// Optional folders group projects (folders.js); right-click a project or folder, or the
+// header's folder button, for the projects-menu popup that edits them.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, agents, exec, run, theme, openOverlay, layout, nextCommand } from "herdr";
 import { AutoTitle } from "./autotitle.js";
+import { readFolders, folderOf } from "./folders.js";
 
 const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -31,6 +34,10 @@ function toggleAutomations() {
   if (!body?.children?.some((c) => c.id === "automations")) return;
   if (panel && !panel.hidden && body.active === "automations") run("layout.hide", { id: "panel" });
   else { run("layout.select", { stack: "panel-body", child: "automations" }); run("layout.show", { id: "panel" }); }
+}
+// The projects-menu popup at the pointer, sized to its rows.
+function menu(props, rows) {
+  openOverlay({ mod: "projects-menu", kind: "popup", width: 280, height: props.kind === "new" ? 120 : 12 + rows * 29, props });
 }
 const worst = (statuses) => statuses.reduce((w, s) => ((RANK[s] ?? 4) < (RANK[w] ?? 4) ? s : w), null);
 
@@ -278,6 +285,7 @@ export default class Projects extends View {
       .child(h_flex().id(`p-${p.id}`).h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
         .hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.fold(p.id, cx))
+        .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: { id: p.id, main: p.main, name: p.name, on: p.on } }, readFolders().folders.length + 3)))
         .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
         .child(this.tile(p, t))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.on ? `${p.name} · ${p.on}` : p.name))
@@ -288,6 +296,26 @@ export default class Projects extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 600, height: 440, props: { folder: p.main, machine: p.on } }); })
           .child(svg(ICON("plus")).size(13)))))
       .when(!folded, (el) => el.children(p.rows.map((r, i) => this.worktreeRow(p, r, i, t))));
+  }
+
+  folder(f, projects, t) {
+    const id = `folder:${f.id}`;
+    const folded = this.folded[id];
+    const needs = projects.reduce((n, p) => n + p.rows.reduce((m, r) => m + r.agents.filter((a) => a.status === "blocked").length, 0), 0);
+    return v_flex().gap(2)
+      .child(h_flex().id(id).h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
+        .hover((el) => el.bg(t.hover))
+        .on_click((_e, cx) => this.fold(id, cx))
+        .on_mouse_down("right", () => menu({ kind: "folder", folder: f.id }, f.path ? 3 : 2))
+        .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
+        .child(svg(ICON("folder")).size(15).flex_none().text_color(t.accent))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(f.name))
+        .when(needs > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.background).child(String(needs))))
+        .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(projects.length)))))
+      .when(!folded, (el) => el.child(v_flex().ml(12).pl(4).border_l(1).border_color(t.border).gap(6)
+        .children(projects.map((p) => this.project(p, t)))
+        .when(projects.length === 0, (el) => el.child(div().px(8).py(4).text_size(11.5).text_color(t.dim)
+          .child(f.path ? "No open projects here yet" : "Empty: right-click a project to move it here")))));
   }
 
   // The rail: each project's tile, then one square per worktree with a space, showing its status.
@@ -303,17 +331,29 @@ export default class Projects extends View {
             .child(this.statusIcon(r.status, t, svg(ICON("git-branch")).size(13).text_color(r.active ? t.foreground : t.dim)))))));
   }
 
+  // Folders first (by name), each with its projects; then projects in no folder.
+  grouped(projects, t) {
+    const state = readFolders();
+    const inFolder = new Map(projects.map((p) => [p, p.other ? null : folderOf(state, p)]));
+    const folders = [...state.folders].sort((a, b) => a.name.localeCompare(b.name))
+      .map((f) => this.folder(f, projects.filter((p) => inFolder.get(p)?.id === f.id), t));
+    return [...folders, ...projects.filter((p) => !inFolder.get(p)).map((p) => this.project(p, t))];
+  }
+
   render() {
     const t = theme();
     const projects = this.model();
     if (narrow()) return this.rail(projects, t);
     return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
-      .child(h_flex().h(30).px(8).items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child("Projects"))
+      .child(h_flex().h(30).px(8).gap(2).items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child("Projects"))
+        .child(div().id("new-folder").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click(() => menu({ kind: "new" }, 0))
+          .child(svg(ICON("folder-plus")).size(13)))
         .when(Boolean(find(layout(), "panel-body")?.children?.some((c) => c.id === "automations")), (el) => el.child(
           div().id("automations").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
             .on_click(() => toggleAutomations())
             .child(svg(ICON("clock")).size(13)))))
-      .children(projects.map((p) => this.project(p, t)))
+      .children(this.grouped(projects, t))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }
 }
