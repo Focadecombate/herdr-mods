@@ -67,7 +67,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "tabs"
+            "mod": "orca-tabs"
           },
           "size": {
             "px": 42
