@@ -2,11 +2,12 @@
 //   { kind: "project", project: { id, main, name, on } }  right-click on a project
 //   { kind: "folder", folder: id }                         right-click on a folder
 //   { kind: "new" }                                        the header's new-folder button
+//   { kind: "worktree", worktree: { path, branch, main, on, spaces, agents } }  right-click on a worktree
 // It edits shared("projects.folders"), whose shape is described in projects/folders.js.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, shared, setShared, home, run } from "herdr";
+import { props, closeOverlay, theme, shared, setShared, home, run, exec, notify } from "herdr";
 
 const FOLDERS = "projects.folders";
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -25,6 +26,9 @@ export default class ProjectsMenu extends View {
     this.handle.focus();
     this.asking = null; // { label } while a name is typed
     this.confirming = null; // the project a Remove waits to be confirmed for
+    this.removing = null; // the worktree a Remove waits to be confirmed for
+    // A worktree's right-click goes straight to its Remove confirm.
+    if (props()?.kind === "worktree" && props().worktree) this.confirmWorktree(props().worktree, cx);
     if (props()?.kind === "new") this.ask(cx, "New folder: a name, or a path like ~/projects/acme to collect its projects", "", (text) => this.create(text));
   }
 
@@ -114,6 +118,66 @@ export default class ProjectsMenu extends View {
     this.close();
   }
 
+  // Removing a worktree: look up what would be lost first, then ask.
+  confirmWorktree(wt, cx) {
+    this.removing = { ...wt, changes: null };
+    cx.spawn(async (cx) => {
+      const r = await exec("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: wt.path, on: wt.on });
+      this.removing.changes = r.code === 0 ? (r.stdout ?? "").split("\n").filter(Boolean).length : 0;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  // Close the worktree's spaces, delete its folder (git worktree remove), and with
+  // deleteBranch also its branch. Then tell the projects tree to refresh now.
+  removeWorktree(wt, deleteBranch, cx) {
+    this.removing.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      for (const id of wt.spaces ?? []) await run("space.close", { id, confirmed: true });
+      const git = (args) => exec("git", args, { cwd: wt.main, on: wt.on });
+      const rm = await git(["worktree", "remove", "--force", wt.path]);
+      if (rm.code !== 0) {
+        this.removing.busy = false;
+        this.removing.error = (rm.stderr || rm.stdout || "git worktree remove failed").trim();
+        cx.notify();
+        return;
+      }
+      if (deleteBranch && wt.branch && wt.branch !== "detached") {
+        const br = await git(["branch", "-D", wt.branch]);
+        if (br.code !== 0) notify(`Kept branch ${wt.branch}: ${(br.stderr || "").trim()}`);
+      }
+      const notes = { ...(shared("projects.notes") ?? {}) };
+      if (wt.path in notes) { delete notes[wt.path]; setShared("projects.notes", notes); }
+      setShared("projects.changed", Date.now());
+      this.close();
+    });
+  }
+
+  renderRemoveWorktree(root, t) {
+    const wt = this.removing;
+    const n = wt.spaces?.length ?? 0;
+    const button = (id, label, bg, fg, action) => div().id(id).h(28).px(10).flex().items_center().rounded(6).cursor_pointer()
+      .bg(bg).text_color(fg).hover((s) => s.bg(t.hover)).on_click(action).child(label);
+    const lines = [
+      `Deletes ${tilde(wt.path)}.`,
+      n ? `Closes its ${n} open space${n === 1 ? "" : "s"}${wt.agents ? `; ${wt.agents} agent${wt.agents === 1 ? "" : "s"} stop` : ""}.` : null,
+      wt.changes == null ? "Checking for changes…"
+        : wt.changes ? `${wt.changes} uncommitted file${wt.changes === 1 ? "" : "s"} will be lost.` : "No uncommitted changes.",
+    ].filter(Boolean);
+    return root.p(12).gap(8)
+      .child(div().font_semibold().text_color(t.foreground).child(`Remove ${wt.branch ?? "worktree"}?`))
+      .child(v_flex().gap(2).text_size(11.5).text_color(t.muted).children(lines.map((l) => div().child(l))))
+      .when(Boolean(wt.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(wt.error)))
+      .child(h_flex().gap(6).justify_end()
+        .child(button("cancel", "Cancel", t.raised, t.foreground, () => this.close()))
+        .when(!wt.busy, (el) => el
+          .child(button("rm-branch", "Remove + branch", t.raised, t.blocked, (_e, cx) => this.removeWorktree(wt, true, cx)))
+          .child(button("rm", "Remove", t.blocked, t.background, (_e, cx) => this.removeWorktree(wt, false, cx))))
+        .when(Boolean(wt.busy), (el) => el.child(div().h(28).px(10).flex().items_center().text_color(t.muted).child("Removing…"))));
+  }
+
   renderConfirm(root, t) {
     const proj = this.confirming;
     const n = proj.spaces?.length ?? 0, a = proj.agents ?? 0;
@@ -141,6 +205,7 @@ export default class ProjectsMenu extends View {
         .child(div().text_size(11).text_color(t.dim).child("↵ save · esc cancel"));
     }
     if (this.confirming) return this.renderConfirm(root, t);
+    if (this.removing) return this.renderRemoveWorktree(root, t);
     return root.children(this.items());
   }
 }

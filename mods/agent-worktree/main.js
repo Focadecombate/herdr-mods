@@ -89,6 +89,7 @@ export default class AgentWorktree extends View {
     this.plan = { kind: "empty" };
     this.seq = 0;
     this.lookups = new Map(); // gh answers by project and query
+    this.github = {};         // key(on, main) -> { items: [{ kind: pr|issue, number, title, ... }] } | { loading }
     this.open = null;         // the list shown: project | machine | ref | agent
     this.advanced = false;
     this.createMore = false;
@@ -178,8 +179,58 @@ export default class AgentWorktree extends View {
         this.error = String(error?.message ?? error);
       }
       this.resolveSoon(cx, 0);
+      if (this.tab === "github") this.loadGitHub(cx);
       cx.notify();
     });
+  }
+
+  // The project's open PRs and issues, for the GitHub tab's list. Once per project.
+  loadGitHub(cx) {
+    const r = this.project;
+    if (!r) return;
+    const k = key(r.on, r.main);
+    if (this.github[k]) return;
+    this.github[k] = { loading: true, items: [] };
+    cx.spawn(async (cx) => {
+      const list = async (what, fields) => {
+        const res = await exec("gh", [what, "list", "--state", "open", "--limit", "50", "--json", fields], { cwd: r.main, on: r.on }).catch(() => null);
+        return res?.code === 0 ? JSON.parse(res.stdout || "[]") : null;
+      };
+      const [prs, issues] = await Promise.all([
+        list("pr", "number,title,headRefName,isCrossRepository,isDraft,author"),
+        list("issue", "number,title,author"),
+      ]);
+      const items = [
+        ...(prs ?? []).map((p) => ({ kind: "pr", number: p.number, title: p.title, head: p.headRefName, cross: p.isCrossRepository, draft: p.isDraft, author: p.author?.login })),
+        ...(issues ?? []).map((i) => ({ kind: "issue", number: i.number, title: i.title, author: i.author?.login })),
+      ];
+      this.github[k] = { items, failed: prs === null && issues === null };
+      cx.notify();
+    });
+  }
+
+  githubItems() {
+    const r = this.project;
+    const g = r ? this.github[key(r.on, r.main)] : null;
+    const q = this.source().trim().toLowerCase().replace(/^#/, "");
+    const items = (g?.items ?? []).filter((x) => !q || String(x.number).startsWith(q) || x.title.toLowerCase().includes(q));
+    return { g, items };
+  }
+
+  // A pick from the GitHub list: the input shows #N and the plan is known without asking gh.
+  pickGitHub(x, cx) {
+    const r = this.project;
+    const plan = x.kind === "pr"
+      ? { kind: "pr", number: x.number, head: x.head, title: x.title, cross: x.cross }
+      : { kind: "issue", number: x.number, title: x.title, branch: `${x.number}-${branchSlug(x.title)}`.slice(0, 60).replace(/[-/.]+$/, "") };
+    this.lookups.set(key(r.on, `${r.main}|${x.number}`), plan);
+    this.picked = `#${x.number}`;
+    this.sources[this.tab].set_value(this.picked);
+    this.debounce?.cancel();
+    ++this.seq;
+    this.plan = plan;
+    this.error = "";
+    cx.notify();
   }
 
   source() { return this.sources[this.tab].value(); }
@@ -318,6 +369,7 @@ export default class AgentWorktree extends View {
     this.tab = id;
     this.sources[id].set_value(text);
     this.sources[id].focus();
+    if (id === "github") this.loadGitHub(cx);
     this.changed(cx);
   }
 
@@ -562,7 +614,23 @@ export default class AgentWorktree extends View {
       .child(this.input(t, `source-${this.tab}`, this.sources[this.tab], svg(ICON("search")).size(15).flex_none().text_color(t.dim)))
       .child(h_flex().h(16).gap(6).items_center().text_size(12).text_color(plan.kind === "error" ? t.blocked : t.dim)
         .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none()))
-        .child(div().flex_1().min_w(0).truncate().child(this.preview(plan))));
+        .child(div().flex_1().min_w(0).truncate().child(this.preview(plan))))
+      .when(this.tab === "github" && this.source().trim() !== this.picked, (el) => el.child(this.githubList(t)));
+  }
+
+  githubList(t) {
+    const { g, items } = this.githubItems();
+    if (!g || g.loading) return div().text_size(12).text_color(t.dim).child("Loading open pull requests and issues…");
+    if (g.failed) return div().text_size(12).text_color(t.blocked).child("Couldn't list pull requests or issues (is gh logged in?).");
+    if (!items.length) return div().text_size(12).text_color(t.dim).child(this.source().trim() ? "No open pull request or issue matches." : "No open pull requests or issues.");
+    return this.list(t, "github-list", items.map((x, i) => this.row(t, `gh-${i}`, false, [
+      svg(x.kind === "pr" ? "mods/projects/pr.svg" : OWN("circle-dot")).size(13).flex_none()
+        .text_color(x.kind === "pr" ? (x.draft ? t.dim : t.ansi2) : t.ansi2),
+      div().flex_none().text_size(12).text_color(t.dim).child(`#${x.number}`),
+      div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.title),
+      div().flex_none().max_w(140).truncate().text_size(11.5).text_color(t.dim)
+        .child(x.kind === "pr" ? x.head : x.author ?? ""),
+    ], (_e, cx) => this.pickGitHub(x, cx))));
   }
 
   agentSection(t) {

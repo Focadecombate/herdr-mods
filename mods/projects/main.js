@@ -120,6 +120,13 @@ export default class Projects extends View {
       this.titling = true;
       cx.spawn(async () => { try { await this.titles.run(); } catch {} finally { this.titling = false; } });
     });
+    // Refresh as soon as a space opens, closes or moves, or another mod says the tree changed
+    // (shared "projects.changed"), not just on the 10s tick. Waits while a refresh runs.
+    cx.timer.every(700, (cx) => {
+      const sig = spaces().map((s) => `${s.id}@${place(s)}`).join(",") + "#" + (shared("projects.changed") ?? "");
+      if (this.sig === undefined) this.sig = sig;
+      else if (sig !== this.sig && !this.busy) { this.sig = sig; this.refresh(cx); }
+    });
     this.refresh(cx, true);
   }
 
@@ -270,6 +277,9 @@ export default class Projects extends View {
         .when(!r.active, (el) => el.pl(14))
         .hover((el) => el.bg(t.hover))
         .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: p.on }))
+        .when(!p.other && !r.main, (el) => el.on_mouse_down("right", () => menu({ kind: "worktree", worktree: {
+          path: r.path, branch: r.branch, main: p.main, on: p.on, spaces: r.spaceIds ?? [], agents: r.agents.length,
+        } }, 6)))
         .child(h_flex().h(20).gap(7).items_center()
           .child(lead)
           .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
