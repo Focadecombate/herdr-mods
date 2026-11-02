@@ -18,6 +18,8 @@ const OWN = (name) => `mods/agent-worktree/${name}.svg`;
 const NOTES = "projects.notes";
 // { [childWorktreePath]: parentWorktreePath }: the projects sidebar nests children under parents.
 const PARENTS = "projects.parents";
+// Projects the sidebar remembers without an open space: { [key(on, main)]: { on, main, name } }.
+const KNOWN = "projects.known";
 
 // A checkout's folder name: the branch with anything but [A-Za-z0-9._-] as "-".
 const pathSlug = (s) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -53,13 +55,25 @@ async function git(cwd, args, on) {
   return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr || r.stdout || "").trim() };
 }
 
-// The repo a folder is in: its main checkout and name, or null outside git.
+// A copy of a project: a main checkout on a machine (null: this computer).
+function copyOf(on, main) {
+  const parts = main.split("/");
+  return { on: on ?? null, main, name: parts.at(-1), parent: parts.at(-2) ?? "" };
+}
+
+// The repo a folder is in, as a copy, or null outside git.
 async function repoOf(folder, on) {
   const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
   if (!common.ok) return null;
-  const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
-  const parts = main.split("/");
-  return { on: on ?? null, main, name: parts.at(-1), parent: parts.at(-2) ?? "" };
+  return copyOf(on, common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out);
+}
+
+// A repo's identity across machines, as the projects sidebar joins them: origin as
+// owner/repo (lowercase), else its folder name.
+async function sameOf(copy) {
+  const r = await git(copy.main, ["remote", "get-url", "origin"], copy.on).catch(() => null);
+  const url = r?.ok ? r.out : "";
+  return url.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() || copy.name.toLowerCase();
 }
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -94,8 +108,9 @@ export default class AgentWorktree extends View {
     this.wantParent = p.parent ?? (p.folder ? null : this.want.folder);
     this.worktrees = [];      // the project's other worktrees: [{ path, branch }]
     this.parent = null;       // one of them, or null
-    this.projects = [];       // [{ on, main, name, parent }]
-    this.project = undefined; // undefined: looking, null: none
+    this.copies = new Map();  // key(on, main) -> { on, main, name, parent, same }
+    this.projects = [];       // copies joined by origin: [{ same, name, copies }], this computer's copy first
+    this.project = undefined; // the chosen copy; undefined: looking, null: none
     this.homes = {};          // machine -> home folder
     this.hostname = "";
     this.refs = [];           // the project's local branches and origin/*
@@ -136,35 +151,64 @@ export default class AgentWorktree extends View {
     this.sources.smart.focus();
 
     cx.spawn(async (cx) => {
-      const [list, wanted, host] = await Promise.all([
-        this.openProjects(),
+      // Copies come from open spaces and the sidebar's known projects. This computer's
+      // are shown first; other machines' join in when they answer.
+      const live = new Set(machines().filter((m) => m.layout !== "unavailable").map((m) => m.name ?? null));
+      const dirs = spaces().map((s) => ({ on: s.machine ?? null, at: place(s) })).filter((x) => x.at);
+      const known = Object.values(shared(KNOWN) ?? {}).filter((k) => k?.main).map((k) => copyOf(k.on || null, k.main));
+      const load = async (here) => {
+        const found = await Promise.all(dirs.filter((x) => !x.on === here).map((x) => repoOf(x.at, x.on).catch(() => null)));
+        await this.addCopies([...found, ...known.filter((c) => !c.on === here && (here || live.has(c.on)))]);
+      };
+      const [wanted, host] = await Promise.all([
         this.want.folder ? repoOf(this.want.folder, this.want.on).catch(() => null) : null,
         exec("uname", ["-n"]).then((r) => (r.stdout ?? "").trim()).catch(() => ""),
+        load(true),
       ]);
       this.hostname = host;
-      this.projects = list;
-      if (wanted && !list.some((r) => key(r.on, r.main) === key(wanted.on, wanted.main))) this.projects.unshift(wanted);
-      const first = (wanted && this.projects.find((r) => key(r.on, r.main) === key(wanted.on, wanted.main)))
-        ?? list.find((r) => r.on === this.want.on) ?? list[0] ?? null;
+      if (wanted) await this.addCopies([wanted]);
       if (!wanted && this.want.folder && p.folder) this.error = `${this.want.folder} is not in a git repository. Pick a project.`;
-      this.select(first, cx);
+      const pick = () => (wanted && this.copies.get(key(wanted.on, wanted.main))) ?? this.projects[0]?.copies[0] ?? null;
+      if (this.projects.length) this.select(pick(), cx);
+      cx.notify();
+      await load(false);
+      if (!this.project) this.select(pick(), cx);
       cx.notify();
     });
   }
 
-  // Every git repo with an open space, each once: [{ on, main, name, parent }].
-  async openProjects() {
-    const seen = new Map();
-    for (const s of spaces()) {
-      const at = place(s);
-      if (!at) continue;
-      const r = await repoOf(at, s.machine ?? null).catch(() => null);
-      if (r && !seen.has(key(r.on, r.main))) seen.set(key(r.on, r.main), r);
+  // Adds copies (null ones and ones already known are skipped), asking each new one's
+  // origin at once, and joins them into projects by it.
+  async addCopies(list) {
+    const fresh = new Map();
+    for (const c of list) if (c && !this.copies.has(key(c.on, c.main))) fresh.set(key(c.on, c.main), c);
+    await Promise.all([...fresh.values()].map(async (c) => { c.same = await sameOf(c); }));
+    for (const [k, c] of fresh) if (!this.copies.has(k)) this.copies.set(k, c);
+    const byOrigin = new Map();
+    for (const c of this.copies.values()) {
+      if (!byOrigin.has(c.same)) byOrigin.set(c.same, { same: c.same, copies: [] });
+      byOrigin.get(c.same).copies.push(c);
     }
-    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+    for (const p of byOrigin.values()) {
+      p.copies.sort((a, b) => Boolean(a.on) - Boolean(b.on) || (a.on ?? "").localeCompare(b.on ?? "") || a.main.localeCompare(b.main));
+      p.name = p.copies[0].name;
+    }
+    this.projects = [...byOrigin.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  // Shows a project: its machine's home, its branches and default base, the agents there.
+  // The joined project the chosen copy belongs to.
+  joined() {
+    return this.projects.find((p) => p.copies.includes(this.project)) ?? null;
+  }
+
+  // A project from the list: its copy on the machine already chosen, else its first.
+  chooseProject(p, cx) {
+    this.error = "";
+    this.select(p.copies.find((c) => c.on === (this.project?.on ?? null)) ?? p.copies[0], cx);
+    cx.notify();
+  }
+
+  // Shows a copy of a project: its machine's home, its branches and default base, the agents there.
   select(project, cx) {
     const machineChanged = !this.project || !project || this.project.on !== project.on;
     this.project = project;
@@ -358,7 +402,8 @@ export default class AgentWorktree extends View {
   // The branch the worktree will be on: Advanced's Branch name, else the source's.
   branchOf(plan) {
     const override = this.branchName.value().trim();
-    if (plan.kind === "pr") return override || plan.head;
+    // A fork's head can be a name taken here (often main): then pr-<n>-<head>.
+    if (plan.kind === "pr") return override || (plan.cross && this.refs.includes(plan.head) ? `pr-${plan.number}-${plan.head}` : plan.head);
     if (plan.kind === "new" || plan.kind === "issue" || plan.kind === "existing") return override || plan.branch;
     return override;
   }
@@ -414,20 +459,17 @@ export default class AgentWorktree extends View {
       if (!dir) return;
       const repo = await repoOf(dir, null).catch(() => null);
       if (!repo) { this.error = `${dir} is not in a git repository.`; cx.notify(); return; }
-      const had = this.projects.find((r) => key(r.on, r.main) === key(repo.on, repo.main));
-      if (!had) this.projects.unshift(repo);
+      await this.addCopies([repo]);
       this.error = "";
-      this.select(had ?? repo, cx);
+      this.select(this.copies.get(key(repo.on, repo.main)), cx);
       cx.notify();
     });
   }
 
-  chooseMachine(on, cx) {
+  // Run on: one of the project's copies.
+  chooseCopy(c, cx) {
     this.open = null;
-    if (this.project?.on === on) return cx.notify();
-    const there = this.projects.find((r) => r.on === on) ?? null;
-    this.error = there ? "" : `No open project on ${on ?? "this computer"}. Open a space there first.`;
-    this.select(there, cx);
+    if (c !== this.project) this.select(c, cx);
     cx.notify();
   }
 
@@ -483,20 +525,22 @@ export default class AgentWorktree extends View {
       const spec = plan.cross ? `+pull/${plan.number}/head:refs/remotes/${ref}` : `+refs/heads/${plan.head}:refs/remotes/${ref}`;
       const fetched = await g(["fetch", "origin", spec]);
       if (!fetched.ok) throw new Error(fetched.err || `git fetch of PR #${plan.number} failed.`);
-      add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", ...(plan.cross ? [] : ["--track"]), "-b", branch, path, ref];
+      add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", plan.cross ? "--no-track" : "--track", "-b", branch, path, ref];
     } else if (plan.kind === "existing") {
       if (branch === plan.branch && !plan.remote) add = ["worktree", "add", path, branch];
       else if (branch === plan.branch) add = ["worktree", "add", "--track", "-b", branch, path, plan.remote];
       else {
         if (exists) throw new Error(`Branch ${branch} already exists. Pick another name.`);
-        add = ["worktree", "add", "-b", branch, path, plan.remote ?? plan.branch];
+        add = ["worktree", "add", "--no-track", "-b", branch, path, plan.remote ?? plan.branch];
       }
     } else {
       if (exists) throw new Error(`Branch ${branch} already exists. Pick another name, or use the Branch tab.`);
-      add = ["worktree", "add", "-b", branch, path, this.base ?? "HEAD"];
+      // --no-track: from origin/main, git would make the new branch track main.
+      add = ["worktree", "add", "--no-track", "-b", branch, path, this.base ?? "HEAD"];
     }
     const res = await g(add);
     if (!res.ok) throw new Error(res.err || "git worktree add failed.");
+    if (!this.refs.includes(branch)) this.refs.unshift(branch); // for Create more's next one
 
     const note = this.note.value().trim();
     if (note) setShared(NOTES, { ...(shared(NOTES) ?? {}), [path]: note });
@@ -576,45 +620,46 @@ export default class AgentWorktree extends View {
   }
 
   projectSection(t) {
-    const r = this.project;
-    const where = (p) => `${p.parent}/${p.name}${p.on ? ` · ${p.on}` : ""}`;
-    const field = this.field(t, "project", this.projects.length ? "project" : null, r
-      ? [this.tile(r, t),
-        div().flex_none().text_color(t.foreground).child(r.name),
-        div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(where(r)),
+    const p = this.joined();
+    // Where a project lives: its first copy's folder, and how many machines have it.
+    const where = (x) => `${x.copies[0].parent}/${x.copies[0].name}${x.copies.length > 1 ? ` · ${x.copies.length} machines` : x.copies[0].on ? ` · ${x.copies[0].on}` : ""}`;
+    const field = this.field(t, "project", this.projects.length ? "project" : null, p
+      ? [this.tile(p, t),
+        div().flex_none().text_color(t.foreground).child(p.name),
+        div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(where(p)),
         svg(ICON("chevron-down")).size(14).flex_none().text_color(t.dim)]
-      : [div().flex_1().text_color(t.dim).child(r === undefined ? "Looking for projects…" : "Pick a project, or choose a folder")]);
+      : [div().flex_1().text_color(t.dim).child(this.project === undefined ? "Looking for projects…" : "Pick a project, or choose a folder")]);
     return v_flex().gap(6)
       .child(this.label(t, "Project", false, this.iconButton(t, "pick-folder", ICON("folder-plus"), (_e, cx) => this.chooseFolder(cx))))
       .child(field)
-      .when(this.open === "project", (el) => el.child(this.list(t, "project-list", this.projects.map((p, i) =>
-        this.row(t, `project-${i}`, p === r, [
-          this.tile(p, t),
-          div().flex_none().text_color(t.foreground).child(p.name),
-          div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(where(p)),
-        ], (_e, cx) => { this.error = ""; this.select(p, cx); cx.notify(); })))));
+      .when(this.open === "project", (el) => el.child(this.list(t, "project-list", this.projects.map((x, i) =>
+        this.row(t, `project-${i}`, x === p, [
+          this.tile(x, t),
+          div().flex_none().text_color(t.foreground).child(x.name),
+          div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(where(x)),
+        ], (_e, cx) => this.chooseProject(x, cx))))));
   }
 
-  machineSection(t) {
+  // Run on: the project's copies, a list only when there's more than one.
+  copySection(t) {
     const r = this.project;
-    const all = machines();
-    const many = all.length > 1;
-    const on = r?.on ?? null;
+    const copies = this.joined()?.copies ?? [];
+    const many = copies.length > 1;
+    const name = (c) => c.on ?? (this.hostname || "This computer");
     return v_flex().gap(6)
       .child(this.label(t, "Run on"))
       .child(this.field(t, "machine", many ? "machine" : null, [
-        svg(ICON(on ? "server" : "monitor")).size(15).flex_none().text_color(t.muted),
-        div().flex_none().text_color(t.foreground).child(on ?? (this.hostname || "This computer")),
+        svg(ICON(r?.on ? "server" : "monitor")).size(15).flex_none().text_color(t.muted),
+        div().flex_none().text_color(t.foreground).child(r ? name(r) : this.hostname || "This computer"),
         div().flex_1().min_w(0).truncate().text_right().text_size(12.5).text_color(t.dim).child(r?.main ?? ""),
         ...(many ? [svg(ICON("chevron-down")).size(14).flex_none().text_color(t.dim)] : []),
       ]))
-      .when(this.open === "machine", (el) => el.child(this.list(t, "machine-list", all.map((m, i) =>
-        this.row(t, `machine-${i}`, m.name === on, [
-          svg(ICON(m.name ? "server" : "monitor")).size(14).flex_none().text_color(t.muted),
-          div().flex_1().text_color(m.layout === "unavailable" ? t.dim : t.foreground)
-            .child(m.name ?? `This computer${this.hostname ? ` (${this.hostname})` : ""}`),
-          ...(m.layout === "unavailable" ? [div().text_size(12).text_color(t.dim).child("offline")] : []),
-        ], (_e, cx) => this.chooseMachine(m.name, cx))))));
+      .when(this.open === "machine" && many, (el) => el.child(this.list(t, "machine-list", copies.map((c, i) =>
+        this.row(t, `machine-${i}`, c === r, [
+          svg(ICON(c.on ? "server" : "monitor")).size(14).flex_none().text_color(t.muted),
+          div().flex_none().text_color(t.foreground).child(name(c)),
+          div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(c.main),
+        ], (_e, cx) => this.chooseCopy(c, cx))))));
   }
 
   sourceSection(t) {
@@ -764,7 +809,7 @@ export default class AgentWorktree extends View {
         .child(this.iconButton(t, "close", ICON("x"), () => closeOverlay(props().overlay), 16)))
       .child(v_flex().id("body").flex_1().min_h(0).overflow_y_scroll().px(24).pt(8).pb(4).gap(18)
         .child(this.projectSection(t))
-        .child(this.machineSection(t))
+        .child(this.copySection(t))
         .child(this.sourceSection(t))
         .child(this.agentSection(t))
         .child(this.advancedSection(t)))
