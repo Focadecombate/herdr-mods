@@ -104,6 +104,7 @@ async function pullRequests(main, on) {
 }
 
 const KNOWN = "projects.known";
+const ICONS = "projects.icons.v2"; // bump to look again after changing how icons are picked
 // A worktree whose PR is merged or closed: its work is done, so it can be cleaned up.
 const done = (r) => Boolean(!r.main && r.pr && (r.pr.state === "MERGED" || r.pr.state === "CLOSED"));
 
@@ -113,7 +114,7 @@ const done = (r) => Boolean(!r.main && r.pr && (r.pr.state === "MERGED" || r.pr.
 async function importProjects() {
   const file = `${home()}/.config/herdr-app/projects-import.json`;
   const r = await exec("cat", [file]);
-  if (r.code !== 0) { notify(`Nothing to import: ${file} not found`); return; }
+  if (r.code !== 0) { notify({ title: `Nothing to import: ${file} not found` }); return; }
   const data = JSON.parse(r.stdout);
   const state = readFolders();
   const folders = [...state.folders];
@@ -137,7 +138,7 @@ async function importProjects() {
   setShared(KNOWN, known);
   await exec("rm", ["-f", file]);
   setShared("projects.changed", Date.now());
-  notify(`Imported ${(data.projects ?? []).length} projects`);
+  notify({ title: `Imported ${(data.projects ?? []).length} projects` });
 }
 
 export default class Projects extends View {
@@ -157,7 +158,7 @@ export default class Projects extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "automations") toggleAutomations();
-        if (c === "import") await importProjects().catch((e) => notify(`Import failed: ${e?.message ?? e}`));
+        if (c === "import") await importProjects().catch((e) => notify({ title: `Import failed: ${e?.message ?? e}` }));
       }
     });
     cx.timer.every(3000, (cx) => {
@@ -169,6 +170,7 @@ export default class Projects extends View {
     // (shared "projects.changed"), not just on the 10s tick. Waits while a refresh runs.
     cx.timer.every(700, (cx) => {
       const sig = spaces().map((s) => `${s.id}@${place(s)}`).join(",") + "#" + (shared("projects.changed") ?? "");
+      this.publish();
       if (this.sig === undefined) this.sig = sig;
       else if (sig !== this.sig && !this.busy) { this.sig = sig; this.refresh(cx); }
     });
@@ -215,14 +217,77 @@ export default class Projects extends View {
           // The repo's identity across machines: origin as owner/repo, else its folder name.
           const url = (await git(r.main, ["remote", "get-url", "origin"], on)) ?? "";
           const same = url.replace(/\.git$/, "").split(/[/:]/).slice(-2).join("/").toLowerCase() || r.name.toLowerCase();
-          trees[tk] = { on, main: r.main, name: r.name, same, checkouts: list };
+          // Branches pushed somewhere: they can have a PR made.
+          const ups = (await git(r.main, ["for-each-ref", "--format=%(refname:short) %(upstream:short)", "refs/heads"], on)) ?? "";
+          const pushed = new Set(ups.split("\n").filter((l) => l.split(" ")[1]).map((l) => l.split(" ")[0]));
+          for (const c of list) c.pushed = pushed.has(c.branch);
+          trees[tk] = { on, main: r.main, name: r.name, same, github: /github\.com/.test(url) ? same : null, checkouts: list };
         }
         const fresh = Object.keys(trees).some((k) => !(k in this.prs));
         this.repos = repos;
         this.trees = trees;
         this.open = open;
         if (withPRs || fresh) this.refreshPRs(cx);
+        this.findIcons(cx);
       } finally { this.busy = false; }
+      cx.notify();
+    });
+  }
+
+  // shared "projects.index": every worktree with its space, PR and agents, for the jump mod.
+  publish() {
+    const index = this.model().filter((p) => !p.other).flatMap((p) => p.rows.map((r) => ({
+      project: p.name, machine: r.on ?? null, path: r.path, branch: r.branch, main: r.main,
+      space: r.space?.id ?? null,
+      pr: r.pr ? { number: r.pr.number, state: r.pr.state, title: r.pr.title } : null,
+      agents: r.agents.map((a) => ({ terminal: a.terminal ?? a.id, name: a.name ?? a.app ?? "agent", status: a.status, title: a.title || a.tab_name || "" })),
+    })));
+    const json = JSON.stringify(index);
+    if (json !== this.published) { this.published = json; setShared("projects.index", index); }
+  }
+
+  // A repo's icon, once per repo: a logo or favicon file in this computer's copy, else the
+  // GitHub owner's avatar when the owner is an organization. Kept in mods/projects/.icons
+  // (install.sh skips dot folders) and listed in shared "projects.icons" ("" = none found).
+  findIcons(cx) {
+    const icons = shared(ICONS) ?? {};
+    const byRepo = {};
+    for (const tr of Object.values(this.trees)) if (!byRepo[tr.same] || !tr.on) byRepo[tr.same] = tr;
+    const todo = Object.values(byRepo).filter((tr) => !(tr.same in icons) && !this.iconing?.has(tr.same));
+    if (!todo.length) return;
+    this.iconing ??= new Set();
+    for (const tr of todo) this.iconing.add(tr.same);
+    cx.spawn(async (cx) => {
+      const dir = `${home()}/.config/herdr-app/mods/projects/.icons`;
+      await exec("mkdir", ["-p", dir]);
+      const found = {};
+      for (const tr of todo) {
+        const slug = tr.same.replace(/[^a-z0-9._-]+/g, "_");
+        // Square app icons first (apple-touch-icon is opaque, so it reads on a dark sidebar),
+        // then the organization's avatar, and a logo only as a last resort: logos are
+        // usually wide wordmarks that shrink to a smear at 18px.
+        const files = tr.on ? [] : ((await git(tr.main, ["ls-files"], null)) ?? "").split("\n")
+          .filter((f) => /\.(svg|png)$/i.test(f) && !/node_modules|test|fixture|vendor|email/i.test(f));
+        const rank = [/(^|\/)apple-touch-icon[^/]*\.png$/i, /(^|\/)(favicon|icon|app-icon)[^/]*\.png$/i, /(^|\/)(favicon|icon|app-icon)\.svg$/i];
+        const pickBy = (re) => files.filter((f) => re.test(f)).sort((a, b) => a.split("/").length - b.split("/").length || a.length - b.length)[0];
+        const copy = async (f) => {
+          const ext = f.split(".").pop().toLowerCase();
+          return (await exec("cp", [`${tr.main}/${f}`, `${dir}/${slug}.${ext}`])).code === 0 ? `mods/projects/.icons/${slug}.${ext}` : "";
+        };
+        let rel = "";
+        for (const re of rank) { const f = pickBy(re); if (f) { rel = await copy(f); break; } }
+        if (!rel && tr.github) {
+          const owner = tr.github.split("/")[0];
+          const type = await exec("gh", ["api", `users/${owner}`, "--jq", ".type"]);
+          if (type.code === 0 && type.stdout.trim() === "Organization") {
+            const got = await exec("curl", ["-sfL", "-o", `${dir}/${slug}.png`, `https://github.com/${owner}.png?size=64`]);
+            if (got.code === 0) rel = `mods/projects/.icons/${slug}.png`;
+          }
+        }
+        if (!rel) { const f = pickBy(/(^|\/)logo\.(svg|png)$/i); if (f) rel = await copy(f); }
+        found[tr.same] = rel;
+      }
+      setShared(ICONS, { ...(shared(ICONS) ?? {}), ...found });
       cx.notify();
     });
   }
@@ -256,7 +321,7 @@ export default class Projects extends View {
         const ids = new Set(mine.map((s) => s.id));
         const rowAgents = ags.filter((a) => ids.has(a.space));
         return {
-          ...c, main: i === 0, on: tr.on, repo: tr.main, tree: k,
+          ...c, main: i === 0, on: tr.on, repo: tr.main, tree: k, github: tr.github,
           spaceIds: [...ids],
           space: mine.find((s) => s.active) ?? mine[0] ?? null,
           active: mine.some((s) => s.active),
@@ -279,6 +344,13 @@ export default class Projects extends View {
       into.members.push(member);
       into.machines.push(p.on);
       into.rows = [...into.rows, ...p.rows];
+    }
+    const names = shared("projects.names") ?? {};
+    const labels = shared("projects.labels") ?? {};
+    for (const p of joined) {
+      p.label = names[p.same] ?? null;
+      if (p.label) p.name = p.label;
+      for (const r of p.rows) r.label = labels[r.path] ?? null;
     }
     const remoteOnly = (p) => p.machines.every(Boolean);
     for (const p of joined) {
@@ -315,6 +387,8 @@ export default class Projects extends View {
   }
 
   tile(p, t) {
+    const icon = !p.other && p.same ? (shared(ICONS) ?? {})[p.same] : null;
+    if (icon) return div().size(18).flex_none().rounded(5).overflow_hidden().child(image(icon).size(18));
     const colors = [t.ansi4, t.ansi5, t.ansi6, t.ansi2, t.ansi3, t.ansi1];
     const hue = colors[[...p.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % colors.length];
     return div().size(18).flex_none().rounded(5).bg(p.other ? t.raised : hue).flex().items_center().justify_center()
@@ -377,7 +451,7 @@ export default class Projects extends View {
 
   // What projects-menu needs to remove a worktree.
   wt(r) {
-    return { path: r.path, branch: r.branch, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length };
+    return { path: r.path, branch: r.branch, label: r.label, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length };
   }
 
   worktreeRow(p, r, i, t) {
@@ -393,10 +467,11 @@ export default class Projects extends View {
         .hover((el) => el.bg(t.hover))
         .on_click(() => r.space ? run("space.select", { id: r.space.id }) : run("space.new", { folder: r.path, machine: r.on ?? null }))
         .when(!p.other && !r.main, (el) => el.on_mouse_down("right", () => menu({ kind: "worktree", worktree: {
-          ...this.wt(r) } }, 6)))
+          ...this.wt(r) } }, 3)))
         .child(h_flex().h(20).gap(7).items_center()
           .child(lead)
-          .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.branch ?? "detached"))
+          .child(div().flex_1().min_w(0).truncate().text_color(r.space ? t.foreground : t.muted).child(r.label ?? r.branch ?? "detached"))
+          .when(Boolean(r.label), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.dim).child(r.branch ?? "")))
           // Rows on another machine say which.
           .when(Boolean(r.on), (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(10.5).text_color(t.dim)
             .child(svg(ICON("server")).size(10))
@@ -409,8 +484,14 @@ export default class Projects extends View {
             .hover((s) => s.bg(t.raised).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: r.path, machine: r.on ?? null, parent: r.path } }); })
             .child(svg(ICON("plus")).size(12)))))
-        .when(Boolean(r.pr || sub), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
+        .when(Boolean(r.pr || sub || (!r.main && r.pushed && r.github)), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
           .when(Boolean(r.pr), (el) => el.child(this.prChip(r.pr, r.on ?? null, t)))
+          .when(Boolean(!r.main && !r.pr && r.pushed && r.github), (el) => el.child(h_flex().id(`mkpr-${p.id}-${i}`).flex_none().h(17).px(5).gap(3)
+            .items_center().rounded(4).cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            // GitHub's compare page, opened here: works for a branch on any machine.
+            .on_click((_e, cx) => { cx.stop_propagation(); exec("xdg-open", [`https://github.com/${r.github}/compare/${encodeURIComponent(r.branch)}?expand=1`]); })
+            .child(svg("mods/projects/pr.svg").size(10))
+            .child("Create PR")))
           .when(done(r), (el) => el.child(h_flex().id(`clean-${p.id}-${i}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
             .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); menu({ kind: "worktree", worktree: { ...this.wt(r), cleanup: r.pr } }, 6); })
@@ -429,11 +510,11 @@ export default class Projects extends View {
         .hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.fold(p.id, cx))
         .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
-          id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on,
+          id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on, same: p.same, label: p.label,
           cleanup: p.rows.filter(done).map((r) => ({ ...this.wt(r), pr: r.pr.number, state: r.pr.state })),
           spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
           agents: p.rows.reduce((n, r) => n + r.agents.length, 0),
-        } }, p.rows.some(done) ? Math.max(readFolders().folders.length + 5, 9) : readFolders().folders.length + 4)))
+        } }, p.rows.some(done) ? Math.max(readFolders().folders.length + 6, 9) : readFolders().folders.length + 5)))
         .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
         .child(this.tile(p, t))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(p.name))
@@ -493,7 +574,9 @@ export default class Projects extends View {
   rail(projects, t) {
     return v_flex().id("projects").size_full().bg(t.chrome).pt(6).gap(6).items_center().overflow_y_scroll()
       .children(projects.map((p) => v_flex().gap(3).items_center()
-        .child(this.tile(p, t))
+        .child(div().relative().child(this.tile(p, t))
+          .when(p.rows.some((r) => r.agents.some((a) => a.status === "blocked")), (el) => el.child(
+            div().absolute().top(-3).right(-3).size(8).rounded(4).bg(t.blocked).border(1).border_color(t.chrome))))
         .children(p.rows.filter((r) => r.space).map((r, i) =>
           div().id(`rw-${p.id}-${i}`).size(28).flex().items_center().justify_center().rounded(7).cursor_pointer()
             .when(r.active, (el) => el.bg(t.selected).border(1).border_color(t.accent))

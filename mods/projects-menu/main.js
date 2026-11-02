@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, shared, setShared, home, run, exec, notify } from "herdr";
+import { props, closeOverlay, openOverlay, theme, shared, setShared, home, run, exec, notify } from "herdr";
 
 const FOLDERS = "projects.folders";
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -28,16 +28,16 @@ export default class ProjectsMenu extends View {
     this.confirming = null; // the project a Remove waits to be confirmed for
     this.removing = null; // the worktree a Remove waits to be confirmed for
     this.cleaning = null; // the worktrees a Clean up waits to be confirmed for
-    // A worktree's right-click goes straight to its Remove confirm.
-    if (props()?.kind === "worktree" && props().worktree) this.confirmWorktree(props().worktree, cx);
+    // A worktree's Clean up chip goes straight to its confirm; right-click shows the menu.
+    if (props()?.kind === "worktree" && (props().worktree?.cleanup || props().worktree?.confirm)) this.confirmWorktree(props().worktree, cx);
     if (props()?.kind === "new") this.ask(cx, "New folder: a name, or a path like ~/projects/acme to collect its projects", "", (text) => this.create(text));
   }
 
   close() { closeOverlay(props().overlay); }
 
-  ask(cx, label, value, done) {
+  ask(cx, label, value, done, allowEmpty = false) {
     this.input = InputState.new({ value, placeholder: "" });
-    this.input.on("submit", () => { const v = this.input.value().trim(); if (v) done(v); this.close(); });
+    this.input.on("submit", () => { const v = this.input.value().trim(); if (v || allowEmpty) done(v); this.close(); });
     this.asking = { label };
     this.input.focus();
     cx.timer.after(300, () => this.input.focus());
@@ -90,6 +90,23 @@ export default class ProjectsMenu extends View {
         }, { icon: "x", danger: true }),
       ].filter(Boolean);
     }
+    // Names shown in the sidebar only: projects by repo, worktrees by folder. Empty resets.
+    const rename = (key, id, current, cx) => this.ask(cx, "Name shown in the sidebar (empty: the default)", current ?? "", (name) => {
+      const all = { ...(shared(key) ?? {}) };
+      if (name.trim()) all[id] = name.trim(); else delete all[id];
+      setShared(key, all);
+    }, true);
+    if (p.kind === "worktree" && p.worktree) {
+      const wt = p.worktree;
+      return [
+        this.item("rename-wt", "Rename…", (cx) => rename("projects.labels", wt.path, wt.label, cx), { icon: "square-pen" }),
+        // The confirm needs more room than this two-item menu: reopen at its size.
+        this.item("remove-wt", "Remove worktree…", () => {
+          this.close();
+          openOverlay({ mod: "projects-menu", kind: "popup", width: 280, height: 186, props: { kind: "worktree", worktree: { ...wt, confirm: true } } });
+        }, { icon: "x", danger: true }),
+      ];
+    }
     if (p.kind === "project" && p.project) {
       const proj = p.project;
       // A project joined across machines has an id per machine; folder changes apply to all.
@@ -98,6 +115,7 @@ export default class ProjectsMenu extends View {
       const current = ids.map((id) => s.of[id]).find((v) => v !== undefined);
       const parent = proj.on ? null : proj.main.split("/").slice(0, -1).join("/");
       return [
+        proj.same ? this.item("rename-p", "Rename…", (cx) => rename("projects.names", proj.same, proj.label, cx), { icon: "square-pen" }) : null,
         ...s.folders.map((f) => this.item(`to-${f.id}`, f.name, () => {
           const n = read(); setAll(n, f.id); write(n); this.close();
         }, { icon: "folder", check: current === f.id })),
@@ -159,7 +177,7 @@ export default class ProjectsMenu extends View {
       }
       if (deleteBranch && wt.branch && wt.branch !== "detached") {
         const br = await git(["branch", "-D", wt.branch]);
-        if (br.code !== 0) notify(`Kept branch ${wt.branch}: ${(br.stderr || "").trim()}`);
+        if (br.code !== 0) notify({ title: `Kept branch ${wt.branch}: ${(br.stderr || "").trim()}` });
       }
       const notes = { ...(shared("projects.notes") ?? {}) };
       if (wt.path in notes) { delete notes[wt.path]; setShared("projects.notes", notes); }
@@ -198,7 +216,7 @@ export default class ProjectsMenu extends View {
         removed.push(w.branch);
       }
       setShared("projects.changed", Date.now());
-      notify(`Cleaned up ${removed.length} worktree${removed.length === 1 ? "" : "s"}${kept.length ? `; kept ${kept.join(", ")} (uncommitted changes)` : ""}`);
+      notify({ title: `Cleaned up ${removed.length} worktree${removed.length === 1 ? "" : "s"}`, body: kept.length ? `Kept ${kept.join(", ")}: uncommitted changes` : undefined, level: "success" });
       this.close();
     });
   }
