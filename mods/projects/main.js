@@ -240,7 +240,7 @@ export default class Projects extends View {
       project: p.name, machine: r.on ?? null, path: r.path, branch: r.branch, main: r.main,
       space: r.space?.id ?? null,
       pr: r.pr ? { number: r.pr.number, state: r.pr.state, title: r.pr.title } : null,
-      agents: r.agents.map((a) => ({ terminal: a.terminal ?? a.id, name: a.name ?? a.app ?? "agent", status: a.status, title: a.title || a.tab_name || "" })),
+      agents: r.agents.map((a) => ({ terminal: a.address ?? a.terminal ?? a.id, name: a.name ?? a.app ?? "agent", status: a.status, title: a.title || a.tab_name || "" })),
     })));
     const json = JSON.stringify(index);
     if (json !== this.published) { this.published = json; setShared("projects.index", index); }
@@ -608,7 +608,11 @@ export default class Projects extends View {
         .when(Boolean(find(layout(), "panel-body")?.children?.some((c) => c.id === "automations")), (el) => el.child(
           div().id("automations").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
             .on_click(() => toggleAutomations())
-            .child(svg(ICON("clock")).size(13)))))
+            .child(svg(ICON("clock")).size(13))))
+        // The overview dialog: every machine's load and every agent and PR at once.
+        .child(div().id("overview").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click(() => openOverlay({ mod: "overview", kind: "dialog", width: 0.8, height: 0.8 }))
+          .child(svg("mods/overview/activity.svg").size(13))))
       .children(this.grouped(projects, t))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }
