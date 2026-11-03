@@ -17,7 +17,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
 Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-automations)
 panel beside Files and Changes (**Alt+A** or the clock in the Projects header; install that
-mod from its repo). `keys.json` binds Alt+N to the dialog, and Shift+Enter in terminals to
+mod from its repo). `keys.json` binds Alt+N to the dialog, Alt+I to the kanban board, and Shift+Enter in terminals to
 Esc+Enter, which Claude Code reads as a line break (through tmux too).
 
 ## Per-repo setup and teardown
