@@ -5,7 +5,8 @@
     "alt-g": "mod.open:jump",
     "alt-o": "mod.open:overview",
     "alt-i": "mod.open:kanban",
-    "alt-e": "mod.open:nvim"
+    "alt-e": "mod.open:nvim",
+    "alt-shift-p": "mod.open:prompts"
   },
   "terminal": {
     "shift-enter": "send:\u001b\r"

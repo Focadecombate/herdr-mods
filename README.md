@@ -12,6 +12,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `jump` | **Alt+G**: search every worktree and agent on every machine; agents waiting on you first. Enter switches to it, or opens a space. |
 | `nvim` | **Alt+E**: Neovim beside the focused pane, in its folder. One per tab: press again to hide it (it keeps running), again to bring it back. |
 | `kanban` | **Alt+I**: the issues assigned to you in Jira and Linear, in To do, In progress, In review and Done. A card starts a worktree for the issue (the Create worktree dialog, prefilled), opens it in the browser, moves to another column (written back to the tracker), and lists the worktrees whose branch names its key, with PR and CI. Setup below. |
+| `prompts` | **Alt+Shift+P**: a palette of saved prompts. Enter sends the picked one to the agent that was focused (never to a blocked one). Prompts live in `prompts.json`, below. |
 | `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
 
@@ -20,6 +21,18 @@ Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-au
 panel beside Files and Changes (**Alt+A** or the clock in the Projects header; install that
 mod from its repo). `keys.json` binds Alt+N to the dialog, Alt+I to the kanban board, and Shift+Enter in terminals to
 Esc+Enter, which Claude Code reads as a line break (through tmux too).
+
+## Prompts
+
+`~/.config/herdr-app/prompts.json` is an array of `{ name, text }`. Without it the palette offers
+`/code-review`, `/verify`, `/pr-comments` and `/simplify`.
+
+```json
+[
+  { "name": "review", "text": "/code-review" },
+  { "name": "tests", "text": "Run the tests and fix what fails." }
+]
+```
 
 ## Per-repo setup and teardown
 
