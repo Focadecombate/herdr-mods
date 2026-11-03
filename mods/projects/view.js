@@ -95,6 +95,13 @@ function resume(r, name, cx) {
   });
 }
 
+// Starts a claude running /code-review on the worktree: in a new tab of its space, else a new space.
+function review(r) {
+  const task = { argv: ["claude"], task: "/code-review" };
+  if (r.space) run("tab.new", { space: r.space.id, folder: r.path, ...task });
+  else run("space.new", { folder: r.path, machine: r.on ?? "", ...task });
+}
+
 function agentRow(a, t) {
   const p = a.program ?? {};
   const icon = p.icon
@@ -150,6 +157,8 @@ function worktreeRow(p, r, i, t) {
   // The agent last seen here, offered again once it's gone (shared "projects.lastAgent").
   const last = !p.other && !r.agents.length ? (shared(LAST_AGENT) ?? {})[key(r.on, r.path)] : null;
   const jobs = Boolean((r.pr?.state === "OPEN" || r.pr?.state === "DRAFT") && r.pr.jobs?.length);
+  // Herdr turns "done" into "idle" once the user looks, so only working and blocked hold it back.
+  const reviewable = !p.other && !r.main && Boolean(r.ins || r.del || r.ahead) && !r.agents.some((a) => a.status === "working" || a.status === "blocked");
   const drift = [r.ahead ? `↑${r.ahead}` : "", r.behind ? `↓${r.behind}` : ""].filter(Boolean).join(" ");
   return v_flex()
     .child(v_flex().id(`w-${p.id}-${i}`).py(4).pr(8).gap(2).rounded(7).cursor_pointer()
@@ -179,7 +188,7 @@ function worktreeRow(p, r, i, t) {
           .hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props: { folder: r.path, machine: r.on ?? null, parent: r.path } }); })
           .child(svg(ICON("plus")).size(12)))))
-      .when(Boolean(r.pr || sub || last || (!r.main && r.pushed && r.github)), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
+      .when(Boolean(r.pr || sub || last || reviewable || (!r.main && r.pushed && r.github)), (el) => el.child(h_flex().h(17).pl(19).gap(6).items_center().text_size(11)
         .when(Boolean(r.pr), (el) => el.child(prChip(r.pr, t)))
         .when(Boolean(last), (el) => el.child(h_flex().id(`resume-${p.id}-${i}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
           .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -192,6 +201,11 @@ function worktreeRow(p, r, i, t) {
           .on_click((_e, cx) => { cx.stop_propagation(); exec("xdg-open", [`https://github.com/${r.github}/compare/${encodeURIComponent(r.branch)}?expand=1`]); })
           .child(svg("mods/projects/pr.svg").size(10))
           .child("Create PR")))
+        .when(reviewable, (el) => el.child(h_flex().id(`review-${p.id}-${i}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
+          .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); review(r); })
+          .child(svg(ICON("search")).size(10))
+          .child("Review")))
         .when(done(r), (el) => el.child(h_flex().id(`clean-${p.id}-${i}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
           .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { cx.stop_propagation(); menu({ kind: "worktree", worktree: { ...wt(r), cleanup: r.pr } }, 6); })
