@@ -83,13 +83,15 @@ export default class Kanban extends View {
     return this.config;
   }
 
+  // A refresh asked for mid-fetch (a move landing during the poll) runs after it.
   refresh(cx) {
-    if (this.loading) return;
+    if (this.loading) { this.again = true; return; }
     this.loading = true;
+    this.reading = this.readConfig();
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const cfg = await this.readConfig();
+        const cfg = await this.reading;
         cx.notify();
         if (cfg) {
           const r = await fetchIssues(cfg);
@@ -101,18 +103,19 @@ export default class Kanban extends View {
       } finally {
         this.loading = false;
         cx.notify();
+        if (this.again) { this.again = false; this.refresh(cx); }
       }
     });
   }
 
   move(card, column, cx) {
     this.menu = null;
-    if (!this.config) return;
     this.moving.add(card.key);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await moveIssue(card, column, this.config);
+        const cfg = await this.reading;
+        if (cfg) await moveIssue(card, column, cfg);
       } catch (e) {
         notify({ title: `Couldn't move ${card.key} to ${COLUMNS[column]}`, body: e?.message ?? String(e), level: "error" });
       }
@@ -121,9 +124,14 @@ export default class Kanban extends View {
     });
   }
 
-  start(card) {
-    this.close();
-    startWork(card, this.config);
+  // Cached cards show before kanban.json is read: Start work and Move wait for it.
+  start(card, cx) {
+    cx.spawn(async () => {
+      const cfg = await this.reading;
+      if (!cfg) return;
+      this.close();
+      startWork(card, cfg);
+    });
   }
 
   jump(link) {
@@ -194,7 +202,7 @@ export default class Kanban extends View {
         .child(div().min_w(0).truncate().child(folder ? `${folder.name} › ${name}` : name))))
       .when(card.links.length > 0, (el) => el.child(v_flex().gap(1).children(card.links.map((l, i) => this.linkRow(card, l, i, t)))))
       .child(h_flex().gap(5).pt(2)
-        .child(this.button(`s-${card.key}`, "Start work", t, () => this.start(card), { solid: true, color }))
+        .child(this.button(`s-${card.key}`, "Start work", t, (cx) => this.start(card, cx), { solid: true, color }))
         .child(this.button(`o-${card.key}`, "Open", t, open, { color }))
         .child(this.button(`m-${card.key}`, moving ? "Moving…" : "Move", t, (cx) => {
           this.menu = this.menu === card.key ? null : card.key;

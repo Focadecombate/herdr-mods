@@ -342,6 +342,37 @@ await test("startWork: the first prompt follows kanban.json's template", async (
   eq("dialog prompt", world.opened[0].props.prompt, "/plan FOC-149: Weekly CI digests");
 });
 
+// --- the board view (main.js) ------------------------------------------------------------
+const store = new Map();
+globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+const { default: Kanban } = await import("../main.js");
+const { cx, settle } = await import(stubsUrl);
+writeFileSync(join(world.appHome, "kanban.json"), JSON.stringify({ jira: CFG.jira, prompt: "/plan {key}" }));
+world.shared = {};
+const searches = () => calls().filter((c) => c[0] === "acli" && c.includes("search")).length;
+
+// Reached from: Start work on a cached card, clicked as the board opens.
+await test("board: Start work before kanban.json is read waits, then uses its prompt", async () => {
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  store.set("cache", JSON.stringify({ at: Date.now(), issues: [focus] }));
+  world.props = { overlay: "ov" }; world.opened = []; world.closed = [];
+  const v = new Kanban();
+  v.init(world.props, cx);
+  v.start({ ...focus, links: [] }, cx);
+  await settle();
+  eq("dialog once, with the configured prompt", world.opened.map((o) => o.props.prompt), ["/plan FOC-149"]);
+  eq("board closed", world.closed, ["ov"]);
+});
+
+// Reached from: a move (or r) while the 60 s poll is fetching.
+await test("board: a refresh asked for during a fetch runs after it", async () => {
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  v.refresh(cx);
+  await settle();
+  eq("two searches", searches(), 2);
+});
+
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);
 if (!process.env.KEEP) rmSync(S, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);
