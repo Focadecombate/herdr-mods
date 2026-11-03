@@ -12,7 +12,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
+import { Alerts } from "./alerts.js";
+import { spaces, agents, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 import { readFolders, FOLDERS } from "./folders.js";
 import { scan, scanPRs, importProjects, findIcons, repoOf } from "./data.js";
@@ -51,6 +52,7 @@ export default class Projects extends View {
     cx.timer.every(60000, (cx) => this.refreshPRs(cx));
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
     this.titles = new AutoTitle();
+    this.alerts = new Alerts();
     // keys.json: "alt-a": "projects.automations".
     // "projects.import": merge ~/.config/herdr-app/projects-import.json, then delete it.
     cx.spawn(async () => {
@@ -69,7 +71,9 @@ export default class Projects extends View {
     // (shared "projects.changed"), not just on the 10s tick. Waits while a refresh runs.
     cx.timer.every(700, (cx) => {
       const sig = spaces().map((s) => `${s.id}@${place(s)}`).join(",") + "#" + (shared("projects.changed") ?? "");
-      publish(this, this.model());
+      const projects = this.model();
+      publish(this, projects);
+      this.alerts.tick(agents(), projects);
       if (this.sig === undefined) this.sig = sig;
       else if (sig !== this.sig && !this.busy) { this.sig = sig; this.refresh(cx); }
     });
