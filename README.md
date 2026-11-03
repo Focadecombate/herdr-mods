@@ -76,6 +76,8 @@ never removes a project or folder.
 ## Needs
 
 - `git`, and `gh` signed in for PR and CI badges.
+- The [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) mod as `mods/reviewer`:
+  `layouts/orca.json` shows it in place of the Changes panel.
 - Agents on PATH in a login shell (`zsh -lc`): the dialog finds agents there,
   because Herdr's own `installed` check reports none on this setup.
 - Shells that don't attach tmux inside Herdr: in `.zshrc`, skip tmux autostart
