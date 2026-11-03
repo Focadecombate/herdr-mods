@@ -19,7 +19,7 @@ export const LINEAR_QUERY = `query {
   }
 }`;
 
-export const isReview = (status) => /review/i.test(status);
+export const isReview = (status) => /\breview/i.test(status);
 
 export function columnOf(tracker, status, category) {
   if (tracker === "jira") {
@@ -119,6 +119,23 @@ export function projectFor(issue, cfg, home) {
 export function branchFor(issue) {
   const slug = `${issue.key} ${issue.title}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug.slice(0, 48).replace(/-+$/, "");
+}
+
+const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+
+export function configProblem(cfg) {
+  if (!isObject(cfg)) return "it must be a JSON object";
+  if (cfg.prompt !== undefined && typeof cfg.prompt !== "string") return '"prompt" must be a string';
+  for (const [name, login] of Object.entries(cfg.linear ?? {})) {
+    if (name === "jira") return 'a Linear login cannot be named "jira"';
+    if (!isObject(login) || typeof login.headerFile !== "string") return `linear["${name}"] needs a "headerFile"`;
+  }
+  for (const section of ["projects", "folders"]) {
+    for (const [name, entry] of Object.entries(cfg[section] ?? {})) {
+      if (!isObject(entry) || !["jira", "linear"].includes(entry.tracker)) return `${section}["${name}"] needs a "tracker" of "jira" or "linear"`;
+    }
+  }
+  return null;
 }
 
 export const labelOf = (account) => (account === "jira" ? "Jira" : `Linear · ${account}`);

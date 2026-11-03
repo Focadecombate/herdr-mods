@@ -5,13 +5,14 @@
 // it in the browser, moves it to another column (written back to the tracker), and lists
 // the worktrees whose branch names it, with their PR and CI from shared "projects.index".
 // Opens on the last fetch (localStorage "cache", kept across restarts), then fetches on open
-// and every 60 s while open; a login that fails keeps its cached cards. Chips in the header
-// pick the sources shown (localStorage "hidden"). r refreshes, Esc closes.
+// and every 60 s while open; a login that fails keeps its cached cards, and the header's
+// update time is the oldest shown login's fetch. Chips in the header pick the sources shown
+// (localStorage "hidden"). r refreshes, Esc closes.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, exec, home, notify, props, closeOverlay, readTextFile, run, shared, theme } from "herdr";
-import { COLUMNS, folderFor, keepCached, labelOf, linkWork, projectFor, sourcesOf, withFolders } from "./issues.js";
+import { COLUMNS, configProblem, folderFor, keepCached, labelOf, linkWork, projectFor, sourcesOf, withFolders } from "./issues.js";
 import { fetchIssues, moveIssue, startWork } from "./trackers.js";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -49,7 +50,7 @@ export default class Kanban extends View {
     this.configError = "";
     const cache = readStored(CACHE, null);
     this.issues = cache?.issues ?? [];
-    this.updatedAt = cache?.at ?? null;
+    this.fetched = cache?.fetched ?? {};
     this.hidden = new Set(readStored(HIDDEN, []));
     this.errors = [];
     this.loading = false;
@@ -77,6 +78,8 @@ export default class Kanban extends View {
     if (text === null) { this.config = null; this.configError = ""; return null; }
     try {
       const cfg = JSON.parse(text);
+      const problem = configProblem(cfg);
+      if (problem) throw new Error(problem);
       this.configError = "";
       this.config = withFolders(cfg, shared("projects.folders") ?? { folders: [], of: {} }, shared("projects.known") ?? {});
     } catch (e) {
@@ -100,8 +103,9 @@ export default class Kanban extends View {
           const r = await fetchIssues(cfg);
           this.issues = keepCached(r, this.issues);
           this.errors = r.errors;
-          if (r.failed.length < sourcesOf(cfg).length) this.updatedAt = Date.now();
-          localStorage.setItem(CACHE, JSON.stringify({ at: this.updatedAt, issues: this.issues }));
+          const now = Date.now();
+          for (const { account } of sourcesOf(cfg)) if (!r.failed.includes(account)) this.fetched[account] = now;
+          localStorage.setItem(CACHE, JSON.stringify({ fetched: this.fetched, issues: this.issues }));
         }
       } catch (e) {
         this.errors = [`Kanban: ${e?.message ?? e}`];
@@ -141,12 +145,8 @@ export default class Kanban extends View {
     cx.spawn(async () => {
       const cfg = await this.reading;
       if (!cfg) return;
-      try {
-        startWork(card, cfg);
-        this.close();
-      } catch (e) {
-        notify({ title: `Couldn't start ${card.key}`, body: e?.message ?? String(e), level: "error" });
-      }
+      this.close();
+      startWork(card, cfg);
     });
   }
 
@@ -267,8 +267,11 @@ export default class Kanban extends View {
     const cards = linkWork(shown, shared("projects.index") ?? []);
     const count = cards.length === this.issues.length ? `${cards.length} issues` : `${cards.length} of ${this.issues.length} issues`;
     const where = { home: home(), folders: shared("projects.folders") };
+    // The oldest shown source's fetch: a login that keeps failing shows its age.
+    const times = sourcesOf(this.config).filter((s) => !this.hidden.has(s.account)).map((s) => this.fetched[s.account]);
+    const updated = times.length && times.every(Boolean) ? Math.min(...times) : null;
     const status = [
-      this.updatedAt ? `${count} · updated ${ago(this.updatedAt)}` : "",
+      updated ? `${count} · updated ${ago(updated)}` : "",
       this.loading ? "refreshing…" : "",
     ].filter(Boolean).join(" · ");
     const body = this.config === null

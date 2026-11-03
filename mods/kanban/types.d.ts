@@ -120,9 +120,9 @@ export interface FetchResult {
 // --- mods/kanban/issues.js ---------------------------------------------------------
 
 /** Jira: statusCategory.key new -> todo, indeterminate -> doing (review when the status
- *  name matches /review/i), done -> done, except a name matching /cancel/i -> null.
+ *  name passes isReview), done -> done, except a name matching /cancel/i -> null.
  *  Linear: state type triage | backlog | unstarted -> todo, started -> doing (review when
- *  the name matches /review/i), completed -> done. canceled -> null (not on the board). */
+ *  the name passes isReview), completed -> done. canceled -> null (not on the board). */
 export function columnOf(tracker: Tracker, status: string, category: string): Column | null;
 
 /** `acli jira workitem search --json` stdout (acli 1.3.40, checked against
@@ -164,10 +164,16 @@ export function branchFor(issue: Issue): string;
  *  login in config order, labelled "Jira" and "Linear · <name>". Empty when cfg is not read. */
 export function sourcesOf(cfg: KanbanConfig | undefined): { account: string; label: string }[];
 
+/** Why a parsed kanban.json cannot be used, or null: not an object, a non-string prompt, a
+ *  Linear login named "jira" or without a headerFile, a projects or folders entry without a
+ *  tracker of "jira" or "linear". The board shows it on the setup screen as "kanban.json: <problem>". */
+export function configProblem(cfg: unknown): string | null;
+
 /** A source's label: "Jira" for the jira account, else "Linear · <account>". */
 export function labelOf(account: string): string;
 
-/** True when a status name means review (/review/i): the columns and Linear moves share it. */
+/** True when a status name has a word starting with "review" (/\breview/i: "Code Review",
+ *  "Reviewing", not "Preview"): the columns and Linear moves share it. */
 export function isReview(status: string): boolean;
 
 /** path with a leading "~" or "~/" replaced by home. */
@@ -196,7 +202,7 @@ export function fetchIssues(cfg: KanbanConfig): Promise<FetchResult>;
 
 /** Writes the column back. Jira: `acli jira workitem transition --key <key> --status <name> --yes`.
  *  Linear: with the issue's own login (cfg.linear[issue.account]), issueUpdate(id, { stateId }) with the team's lowest-position state for the column
- *  (todo: unstarted, doing: started not /review/i, review: started /review/i, done: completed).
+ *  (todo: unstarted, doing: started not isReview, review: started isReview, done: completed).
  *  Rejects with Error("No <Column label> state in team <team>") when the team has none, and
  *  with the tracker's message when the write fails. */
 /** Resolves with the status name the issue was moved to. */

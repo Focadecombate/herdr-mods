@@ -5,19 +5,20 @@
 //
 //   node mods/kanban/test/harness.mjs        (KEEP=1 leaves the scratch dir)
 //
-// "herdr", "gpui-kit" and "gpui-base" resolve to agent-worktree's test stubs.
+// "herdr", "gpui-kit" and "gpui-base" resolve to agent-worktree's test stubs, with recording
+// elements from ui-stubs.mjs so the board's render can be read.
 import { register } from "node:module";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const stubsUrl = new URL("../../agent-worktree/test/stubs.mjs", import.meta.url).href;
+const stubsUrl = new URL("./ui-stubs.mjs", import.meta.url).href;
 register(`data:text/javascript,${encodeURIComponent(`
   export async function resolve(spec, ctx, next) {
     return ["herdr", "gpui-kit", "gpui-base"].includes(spec) ? { url: ${JSON.stringify(stubsUrl)}, shortCircuit: true } : next(spec, ctx);
   }`)}`);
 const { world } = await import(stubsUrl);
-const { columnOf, parseJira, parseLinear, linkWork, withFolders, folderFor, projectFor, branchFor, promptFor, keepCached, sourcesOf } = await import("../issues.js");
+const { columnOf, configProblem, parseJira, parseLinear, linkWork, withFolders, folderFor, projectFor, branchFor, promptFor, keepCached, sourcesOf } = await import("../issues.js");
 const { fetchIssues, moveIssue, startWork } = await import("../trackers.js");
 
 // --- scratch home with fake acli and curl -------------------------------------------
@@ -119,6 +120,7 @@ const eq = (what, got, want) => {
 async function test(name, f) {
   world.errors = [];
   resetCalls();
+  for (const flag of ["acli-fails", "search-fails", "me-fails", "move-reply.json"]) rmSync(join(S, flag), { force: true });
   try {
     await f();
     if (world.errors.length) throw world.errors[0];
@@ -153,6 +155,19 @@ await test("parseLinear: state types to columns, review by name, canceled droppe
   try { parseLinear(JSON.stringify({ errors: [{ message: "Authentication required" }] }), "ev"); } catch (e) { err = e.message; }
   eq("error", err, "Authentication required");
   eq("columnOf canceled", columnOf("linear", "Canceled", "canceled"), null);
+  eq("review is a word, not part of one", ["Code Review", "Reviewing", "Preview", "Previewing"].map((s) => columnOf("linear", s, "started")),
+    ["review", "review", "doing", "doing"]);
+});
+
+// Reached from: opening the board, when kanban.json parses but cannot be used.
+await test("configProblem: entries the board cannot use are named, not crashed on", async () => {
+  eq("good", configProblem(CFG), null);
+  eq("null project", configProblem({ ...CFG, projects: { "~/x": null } }), 'projects["~/x"] needs a "tracker" of "jira" or "linear"');
+  eq("null folder", configProblem({ ...CFG, folders: { ev: null } }), 'folders["ev"] needs a "tracker" of "jira" or "linear"');
+  eq("null login", configProblem({ ...CFG, linear: { ev: null } }), 'linear["ev"] needs a "headerFile"');
+  eq("login named jira", configProblem({ ...CFG, linear: { jira: { headerFile: HEADER } } }), 'a Linear login cannot be named "jira"');
+  eq("prompt", configProblem({ ...CFG, prompt: 5 }), '"prompt" must be a string');
+  eq("not an object", configProblem([]), "it must be a JSON object");
 });
 
 // Reached from: a card's PR and CI line, and its jump to the worktree.
@@ -399,12 +414,12 @@ await test("board: a refresh asked for during a fetch runs after it", async () =
 // Reached from: Move on a card, while Jira's search is timing out.
 await test("board: a move the tracker took shows in its new column, even if the next fetch fails", async () => {
   const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
-  store.set("cache", JSON.stringify({ at: 1000, issues: [focus] }));
+  store.set("cache", JSON.stringify({ fetched: { jira: 1000 }, issues: [focus] }));
   writeFileSync(join(S, "search-fails"), "");
   const v = new Kanban();
   v.init({ overlay: "ov" }, cx);
   await settle();
-  eq("failed fetch keeps the cached card and its time", [v.issues.map((i) => [i.key, i.column]), v.updatedAt], [[["FOC-149", "todo"]], 1000]);
+  eq("failed fetch keeps the cached card and its time", [v.issues.map((i) => [i.key, i.column]), v.fetched.jira], [[["FOC-149", "todo"]], 1000]);
   v.move({ ...focus, links: [] }, "doing", cx);
   await settle();
   rmSync(join(S, "search-fails"));
@@ -457,7 +472,64 @@ await test("board: damaged state and config are reported, not swallowed", async 
   await settle();
   writeFileSync(path, good);
   eq("no dialog, board left open", [world.opened.length, world.closed.length], [0, 0]);
-  eq("told why", world.notes.map((n) => n.title), ["Couldn't start FOC-149"]);
+  eq("told why", w.configError, 'kanban.json: "prompt" must be a string');
+});
+
+// --- the board as drawn ------------------------------------------------------------------
+const { texts, byId, callsOf } = await import(stubsUrl);
+const BOARD = {
+  jira: CFG.jira, linear: { ev: CFG.linear.ev },
+  projects: { "~/projects/acme/backend": { tracker: "jira", project: "FOC" } },
+};
+async function board(cfg, cache) {
+  writeFileSync(join(world.appHome, "kanban.json"), JSON.stringify(cfg));
+  store.delete("hidden");
+  if (cache) store.set("cache", JSON.stringify(cache)); else store.delete("cache");
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  await settle();
+  return v;
+}
+const header = (v) => texts(v.render()).find((s) => s.includes("issues")) ?? "";
+
+// Reached from: Alt+I, then the chips in the header.
+await test("board: chips show and hide a source's cards, and the count says so", async () => {
+  const v = await board(BOARD);
+  const ids = () => callsOf(v.render(), "id").filter((id) => id.startsWith("c-"));
+  eq("all cards", ids().length, 6);
+  eq("chips", ["src-jira", "src-ev"].map((id) => texts(byId(v.render(), id))), [["Jira", "4"], ["Linear · ev", "2"]]);
+  v.toggleSource("ev", cx);
+  eq("ev hidden", ids().every((id) => id.startsWith("c-jira:")), true);
+  eq("count", header(v).startsWith("4 of 6 issues"), true);
+  eq("kept", store.get("hidden"), '["ev"]');
+});
+
+// Reached from: Alt+I, with the project's folder colored in the Projects tree.
+await test("board: a card takes its folder's color and names folder and repo", async () => {
+  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "const", path: join(HOME, "projects/acme"), color: "ansi3" }], of: {} };
+  const v = await board(BOARD);
+  const card = byId(v.render(), "c-jira:FOC-149");
+  eq("folder › repo", texts(card).includes("const › backend"), true);
+  eq("key in the folder color", texts(byId(card, "k-jira:FOC-149")).concat(callsOf(byId(card, "k-jira:FOC-149"), "text_color")), ["FOC-149", "ansi3"]);
+  eq("Linear card, no folder: theme colors", callsOf(byId(v.render(), "k-ev:ENG-12"), "text_color"), ["accent"]);
+  world.shared["projects.folders"] = undefined;
+});
+
+// Reached from: the header, when one login is failing and the others are not.
+await test("board: the update time is the oldest source's, so a failing login shows its age", async () => {
+  const old = Date.now() - 3 * 3600_000;
+  writeFileSync(join(S, "search-fails"), "");
+  const v = await board(BOARD, { fetched: { jira: old, ev: old }, issues: [] });
+  rmSync(join(S, "search-fails"));
+  eq("ev fresh, jira kept", [v.fetched.ev > old, v.fetched.jira], [true, old]);
+  eq("header", header(v).includes("updated 3h ago"), true);
+});
+
+// Reached from: Alt+I with a kanban.json that parses but has a null entry.
+await test("board: an unusable kanban.json shows the setup screen with the problem", async () => {
+  const v = await board({ ...BOARD, projects: { "~/x": null } });
+  eq("problem shown", texts(v.render()).includes('kanban.json: projects["~/x"] needs a "tracker" of "jira" or "linear"'), true);
+  writeFileSync(join(world.appHome, "kanban.json"), JSON.stringify({ jira: CFG.jira, prompt: "/plan {key}" }));
 });
 
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);
