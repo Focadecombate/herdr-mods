@@ -120,6 +120,9 @@ function wt(r) {
   return { path: r.path, branch: r.branch, label: r.label, main: r.repo, on: r.on ?? null, spaces: r.spaceIds ?? [], agents: r.agents.length, isMain: Boolean(r.main) };
 }
 
+// A project's merged or closed worktrees, as projects-menu's Clean up lists them.
+export const cleanable = (rows) => rows.filter(done).map((r) => ({ ...wt(r), pr: r.pr.number, state: r.pr.state }));
+
 // Worktrees nest under the worktree they were made from (shared "projects.parents",
 // written by the agent-worktree dialog). A missing parent puts the child at the top.
 function nested(p, t) {
@@ -229,7 +232,7 @@ function project(v, p, t) {
       .on_click((_e, cx) => v.fold(p.id, cx))
       .when(!p.other, (el) => el.on_mouse_down("right", () => menu({ kind: "project", project: {
         id: p.id, ids: p.members.map((m) => m.id), main: p.main, name: p.name, on: p.on, same: p.same, label: p.label, repoName: p.repoName,
-        cleanup: p.rows.filter(done).map((r) => ({ ...wt(r), pr: r.pr.number, state: r.pr.state })),
+        cleanup: cleanable(p.rows),
         spaces: p.rows.flatMap((r) => r.spaceIds ?? []),
         agents: p.rows.reduce((n, r) => n + r.agents.length, 0),
       } }, projectMenuRows(p))))

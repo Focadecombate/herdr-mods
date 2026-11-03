@@ -1,6 +1,7 @@
 // The projects sidebar's popup: folders. Opened by the projects mod with props
 //   { kind: "project", project: { id, main, name, on } }  right-click on a project
 //   { kind: "folder", folder: id }                         right-click on a folder
+//   { kind: "cleanup", list }                              the header's Clean up all: every project's merged or closed worktrees
 //   { kind: "new" }                                        the header's new-folder button
 //   { kind: "worktree", worktree: { path, branch, main, on, spaces, agents, isMain? } }  right-click on a worktree
 //     (isMain: the main checkout, which can only be renamed here, never removed)
@@ -91,6 +92,7 @@ export default class ProjectsMenu extends View {
     // A worktree's Clean up chip goes straight to its confirm; right-click shows the menu.
     const w = props()?.kind === "worktree" ? props().worktree : null;
     if (w && !w.isMain && (w.cleanup || w.confirm)) this.confirmWorktree(w, cx);
+    if (props()?.kind === "cleanup") this.confirmCleanup(props().list, cx);
     if (props()?.kind === "new") this.ask(cx, "New folder: a name, or a path like ~/projects/acme to collect its projects", "", (text) => this.create(text));
   }
 

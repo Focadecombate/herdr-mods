@@ -17,7 +17,7 @@ import { AutoTitle } from "./autotitle.js";
 import { readFolders, FOLDERS } from "./folders.js";
 import { scan, scanPRs, importProjects, findIcons, repoOf } from "./data.js";
 import { buildModel, publish } from "./model.js";
-import { menu, rail, grouped } from "./view.js";
+import { menu, rail, grouped, cleanable } from "./view.js";
 import { ICON, inside, key, place } from "./util.js";
 
 function find(node, id) {
@@ -129,6 +129,7 @@ export default class Projects extends View {
   render() {
     const t = theme();
     const projects = this.model();
+    const cleanup = cleanable(projects.flatMap((p) => p.rows));
     this.shown = new Set();
     if (narrow()) return rail(projects, t);
     return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
@@ -140,6 +141,9 @@ export default class Projects extends View {
           div().id("automations").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
             .on_click(() => toggleAutomations())
             .child(svg(ICON("clock")).size(13))))
+        .when(cleanup.length > 0, (el) => el.child(div().id("cleanup-all").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click(() => openOverlay({ mod: "projects-menu", kind: "popup", width: 340, height: 330, props: { kind: "cleanup", list: cleanup } }))
+          .child(svg(ICON("archive")).size(13))))
         // The overview dialog: every machine's load and every agent and PR at once.
         .child(div().id("overview").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click(() => openOverlay({ mod: "overview", kind: "dialog", width: 0.8, height: 0.8 }))

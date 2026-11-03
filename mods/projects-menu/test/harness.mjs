@@ -139,6 +139,28 @@ await test("Clean up: teardown per worktree; failures stay listed, then Remove a
   eq("removed anyway", [existsSync(bad.path), branchExists("fail-one"), world.closed], [false, false, ["ov"]]);
 });
 
+await test("Clean up all: worktrees of two repos, each with its own main and teardown.sh", async () => {
+  const REPO2 = join(S, "other");
+  sh(S, "git", "init", "-q", "-b", "main", REPO2);
+  sh(REPO2, "git", "commit", "-q", "--allow-empty", "-m", "first");
+  sh(REPO2, "git", "remote", "add", "origin", "git@github.com:Acme/Other.git");
+  const p2 = join(WTS, "other-b");
+  sh(REPO2, "git", "worktree", "add", "-q", "-b", "other-b", p2);
+  mkdirSync(join(APP, "repos", "acme_other"), { recursive: true });
+  writeFileSync(join(APP, "repos", "acme_other", "teardown.sh"), `echo "$HERDR_MAIN" > ${S}/td-other\n`);
+  writeFileSync(join(DIR, "teardown.sh"), "# nothing\n");
+  const a = addWt("all-one");
+  const list = [{ ...a, pr: 1, state: "MERGED" }, { path: p2, branch: "other-b", main: REPO2, on: null, spaces: ["sp-other"], agents: 0, pr: 2, state: "CLOSED" }];
+  const v = await open({ kind: "cleanup", list });
+  await settle();
+  eq("confirm lists both", [v.cleaning.list.length, v.cleaning.dirty], [2, []]);
+  v.cleanup(cx);
+  await settle();
+  eq("removed", [existsSync(a.path), existsSync(p2), branchExists("all-one"), sh(REPO2, "git", "branch", "--list", "other-b")], [false, false, false, ""]);
+  eq("second repo's teardown ran with its main", readFileSync(join(S, "td-other"), "utf8").trim(), REPO2);
+  eq("closed", world.closed, ["ov"]);
+});
+
 await test("folder color: a swatch sets the folder's color, none clears it", async () => {
   world.shared["projects.folders"] = { folders: [{ id: "f1", name: "const", path: null }, { id: "f2", name: "ev", path: null }], of: {} };
   const v = await open({ kind: "folder", folder: "f1" });
