@@ -41,6 +41,10 @@ herdr-app do layout.switch --name orca
 Edit here, then run `./install.sh` again: the app reloads the mods. Herdr's live
 reload doesn't follow symlinks, so the script copies.
 
+`./sync-orca.sh` copies the repos registered in Orca into the Projects tree, with Orca's
+project groups as folders. Rerun it after adding repos in Orca: it adds what is new and
+never removes a project or folder.
+
 ## Needs
 
 - `git`, and `gh` signed in for PR and CI badges.
