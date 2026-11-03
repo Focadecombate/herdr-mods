@@ -20,7 +20,7 @@ export const LINEAR_QUERY = `query {
   }
 }`;
 
-const isReview = (status) => /review/i.test(status);
+export const isReview = (status) => /review/i.test(status);
 
 export function columnOf(tracker, status, category) {
   if (tracker === "jira") {
@@ -64,18 +64,17 @@ export function parseLinear(stdout, account) {
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// The key anywhere in a branch, not glued to letters before it or digits after it.
-function namesKey(branch, key) {
-  return new RegExp(`(^|[^a-z0-9])${escape(key)}(?![0-9])`, "i").test(branch);
-}
-
 export function linkWork(issues, index) {
-  return issues.map((issue) => ({
-    ...issue,
-    links: index
-      .filter((row) => row.branch && namesKey(row.branch, issue.key))
-      .map((row) => ({ path: row.path, machine: row.machine, branch: row.branch, pr: row.pr })),
-  }));
+  return issues.map((issue) => {
+    // The key anywhere in a branch, not glued to letters before it or digits after it.
+    const namesKey = new RegExp(`(^|[^a-z0-9])${escape(issue.key)}(?![0-9])`, "i");
+    return {
+      ...issue,
+      links: index
+        .filter((row) => row.branch && namesKey.test(row.branch))
+        .map((row) => ({ path: row.path, machine: row.machine, branch: row.branch, pr: row.pr })),
+    };
+  });
 }
 
 const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
@@ -107,7 +106,7 @@ export function withFolders(cfg, folders, known) {
   return { ...cfg, projects };
 }
 
-const expand = (path, home) => (path === "~" ? home : path.startsWith("~/") ? home + path.slice(1) : path);
+export const expand = (path, home) => (path === "~" ? home : path.startsWith("~/") ? home + path.slice(1) : path);
 
 function matches(entry, issue) {
   if (entry.tracker !== issue.tracker) return false;
@@ -126,11 +125,11 @@ export function branchFor(issue) {
   return slug.slice(0, 48).replace(/-+$/, "");
 }
 
+export const labelOf = (account) => (account === "jira" ? "Jira" : `Linear · ${account}`);
+
 export function sourcesOf(cfg) {
-  return [
-    ...(cfg?.jira ? [{ account: "jira", label: "Jira" }] : []),
-    ...Object.keys(cfg?.linear ?? {}).map((name) => ({ account: name, label: `Linear · ${name}` })),
-  ];
+  const accounts = [...(cfg?.jira ? ["jira"] : []), ...Object.keys(cfg?.linear ?? {})];
+  return accounts.map((account) => ({ account, label: labelOf(account) }));
 }
 
 export function keepCached(fresh, cached) {

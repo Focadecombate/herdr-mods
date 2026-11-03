@@ -11,7 +11,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, exec, home, notify, props, closeOverlay, readTextFile, run, shared, theme } from "herdr";
-import { COLUMNS, folderFor, keepCached, linkWork, projectFor, sourcesOf, withFolders } from "./issues.js";
+import { COLUMNS, folderFor, keepCached, labelOf, linkWork, projectFor, sourcesOf, withFolders } from "./issues.js";
 import { fetchIssues, moveIssue, startWork } from "./trackers.js";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -177,29 +177,32 @@ export default class Kanban extends View {
       .children(others.map((c) => this.button(`mv-${card.key}-${c}`, COLUMNS[c], t, (cx) => this.move(card, c, cx), { color })));
   }
 
-  card(card, t) {
-    const project = projectFor(card, this.config, home());
-    const folder = project && folderFor(project, shared("projects.folders"));
+  // where: { home, folders } read once per render.
+  card(card, t, where) {
+    const project = projectFor(card, this.config, where.home);
+    const folder = project && folderFor(project, where.folders);
     const color = (folder?.color && t[folder.color]) || null;
+    const name = project?.split("/").pop();
+    const open = () => exec("xdg-open", [card.url]);
     const moving = this.moving.has(card.key);
     return v_flex().id(`c-${card.key}`).p(10).gap(6).rounded(8).bg(t.background).border(1).border_color(t.border)
       .when(Boolean(color), (el) => el.border_l(3).border_color(color))
       .when(moving, (el) => el.opacity(0.5))
       .child(h_flex().gap(6).items_center().text_size(11.5)
         .child(div().id(`k-${card.key}`).flex_none().font_semibold().text_color(color || t.accent).cursor_pointer()
-          .on_click(() => exec("xdg-open", [card.url]))
+          .on_click(open)
           .child(card.key))
-        .child(div().flex_none().text_color(t.dim).child(card.tracker === "jira" ? "Jira" : `Linear · ${card.account}`))
+        .child(div().flex_none().text_color(t.dim).child(labelOf(card.account)))
         .child(div().flex_1())
         .child(div().flex_none().min_w(0).truncate().text_color(color || t.muted).child(card.status)))
       .child(div().text_size(13).text_color(t.foreground).child(card.title))
       .when(Boolean(project), (el) => el.child(h_flex().gap(5).items_center().text_size(11).text_color(color || t.dim)
         .child(svg(ICON("folder")).size(11).flex_none())
-        .child(div().min_w(0).truncate().child(folder ? `${folder.name} › ${project.split("/").pop()}` : project.split("/").pop()))))
+        .child(div().min_w(0).truncate().child(folder ? `${folder.name} › ${name}` : name))))
       .when(card.links.length > 0, (el) => el.child(v_flex().gap(1).children(card.links.map((l, i) => this.linkRow(card, l, i, t)))))
       .child(h_flex().gap(5).pt(2)
         .child(this.button(`s-${card.key}`, "Start work", t, () => this.start(card), { solid: true, color }))
-        .child(this.button(`o-${card.key}`, "Open", t, () => exec("xdg-open", [card.url]), { color }))
+        .child(this.button(`o-${card.key}`, "Open", t, open, { color }))
         .child(this.button(`m-${card.key}`, moving ? "Moving…" : "Move", t, (cx) => {
           this.menu = this.menu === card.key ? null : card.key;
           cx.notify();
@@ -207,14 +210,14 @@ export default class Kanban extends View {
       .when(this.menu === card.key && !moving, (el) => el.child(this.moveMenu(card, t, color)));
   }
 
-  column(id, cards, t) {
+  column(id, cards, t, where) {
     return v_flex().flex_1().min_w(0).min_h(0).gap(8).p(10).rounded(10).bg(t.raised)
       .child(h_flex().gap(8).items_center().px(2)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child(COLUMNS[id]))
         .child(div().text_size(11).text_color(t.dim).child(String(cards.length))))
       .child(v_flex().id(`col-${id}`).flex_1().min_h(0).overflow_y_scroll().gap(8)
         .when(cards.length === 0, (el) => el.child(div().px(2).text_size(12).text_color(t.dim).child("Nothing here.")))
-        .children(cards.map((c) => this.card(c, t))));
+        .children(cards.map((c) => this.card(c, t, where))));
   }
 
   // One chip per source; a click shows or hides its cards. Hidden ones are dimmed.
@@ -246,7 +249,8 @@ export default class Kanban extends View {
     const t = theme();
     const shown = this.issues.filter((i) => !this.hidden.has(i.account));
     const cards = linkWork(shown, shared("projects.index") ?? []);
-    const count = shown.length === this.issues.length ? `${cards.length} issues` : `${cards.length} of ${this.issues.length} issues`;
+    const count = cards.length === this.issues.length ? `${cards.length} issues` : `${cards.length} of ${this.issues.length} issues`;
+    const where = { home: home(), folders: shared("projects.folders") };
     const status = [
       this.updatedAt ? `${count} · updated ${ago(this.updatedAt)}` : "",
       this.loading ? "refreshing…" : "",
@@ -254,7 +258,7 @@ export default class Kanban extends View {
     const body = this.config === null
       ? this.setup(t)
       : h_flex().flex_1().min_h(0).gap(12).px(20).py(14).items_start()
-        .children(Object.keys(COLUMNS).map((id) => this.column(id, cards.filter((c) => c.column === id), t)));
+        .children(Object.keys(COLUMNS).map((id) => this.column(id, cards.filter((c) => c.column === id), t, where)));
     return v_flex().id("kanban")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {

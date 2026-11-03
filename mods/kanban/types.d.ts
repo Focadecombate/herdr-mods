@@ -160,6 +160,15 @@ export function branchFor(issue: Issue): string;
  *  login in config order, labelled "Jira" and "Linear · <name>". Empty when cfg is not read. */
 export function sourcesOf(cfg: KanbanConfig | undefined): { account: string; label: string }[];
 
+/** A source's label: "Jira" for the jira account, else "Linear · <account>". */
+export function labelOf(account: string): string;
+
+/** True when a status name means review (/review/i): the columns and Linear moves share it. */
+export function isReview(status: string): boolean;
+
+/** path with a leading "~" or "~/" replaced by home. */
+export function expand(path: string, home: string): string;
+
 /** The board after a refresh: the fresh issues, plus the cached issues of every account that
  *  failed this time, so a login that is down shows its last cards instead of none. */
 export function keepCached(fresh: FetchResult, cached: Issue[] | null): Issue[];

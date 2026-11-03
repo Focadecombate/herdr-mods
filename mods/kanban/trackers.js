@@ -3,13 +3,12 @@
 // never in argv), write a move back, and open the Create worktree dialog for Start work.
 
 import { exec, home, openOverlay } from "herdr";
-import { COLUMNS, LINEAR_QUERY, parseJira, parseLinear, projectFor, branchFor, promptFor } from "./issues.js";
+import { COLUMNS, LINEAR_QUERY, expand, isReview, parseJira, parseLinear, projectFor, branchFor, promptFor } from "./issues.js";
 
 const DEFAULT_JQL = "assignee = currentUser() AND (statusCategory != Done OR resolved >= -14d) ORDER BY updated DESC";
 const DEFAULT_STATUSES = { todo: "To Do", doing: "In Progress", review: "In Review", done: "Done" };
 const LINEAR_API = "https://api.linear.app/graphql";
 
-const expand = (path) => (path.startsWith("~/") ? home() + path.slice(1) : path);
 const firstLine = (r) => ((r.stderr || r.stdout || "").trim().split("\n")[0] || `exit ${r.code}`);
 
 async function run(command, args) {
@@ -18,29 +17,28 @@ async function run(command, args) {
   return r.stdout ?? "";
 }
 
-async function fetchJira(jira) {
-  const out = await run("acli", ["jira", "workitem", "search", "--jql", jira.jql ?? DEFAULT_JQL, "--limit", "100", "--json"]);
-  return parseJira(out, jira.site);
-}
-
 // One GraphQL request with a Linear login; the raw response body.
 function linear(login, body) {
   return run("curl", [
-    "-sS", "--max-time", "25", "-H", `@${expand(login.headerFile)}`, "-H", "Content-Type: application/json",
+    "-sS", "--max-time", "25", "-H", `@${expand(login.headerFile, home())}`, "-H", "Content-Type: application/json",
     "-d", JSON.stringify(body), LINEAR_API,
   ]);
 }
 
 export async function fetchIssues(cfg) {
   const asks = [];
-  if (cfg.jira) asks.push(["jira", "Jira", () => fetchJira(cfg.jira)]);
-  for (const [name, login] of Object.entries(cfg.linear ?? {})) {
-    asks.push([name, `Linear (${name})`, async () => parseLinear(await linear(login, { query: LINEAR_QUERY }), name)]);
+  if (cfg.jira) {
+    const { jql = DEFAULT_JQL, site } = cfg.jira;
+    asks.push({ account: "jira", label: "Jira", ask: async () =>
+      parseJira(await run("acli", ["jira", "workitem", "search", "--jql", jql, "--limit", "100", "--json"]), site) });
   }
-  const results = await Promise.allSettled(asks.map(([, , ask]) => ask()));
+  for (const [name, login] of Object.entries(cfg.linear ?? {})) {
+    asks.push({ account: name, label: `Linear (${name})`, ask: async () => parseLinear(await linear(login, { query: LINEAR_QUERY }), name) });
+  }
+  const results = await Promise.allSettled(asks.map((a) => a.ask()));
   const issues = [], errors = [], failed = [];
   results.forEach((r, i) => {
-    const [account, label] = asks[i];
+    const { account, label } = asks[i];
     if (r.status === "fulfilled") issues.push(...r.value);
     else { errors.push(`${label}: ${r.reason?.message ?? r.reason}`); failed.push(account); }
   });
@@ -51,8 +49,8 @@ export async function fetchIssues(cfg) {
 function linearState(issue, column) {
   const fits = {
     todo: (s) => s.type === "unstarted",
-    doing: (s) => s.type === "started" && !/review/i.test(s.name),
-    review: (s) => s.type === "started" && /review/i.test(s.name),
+    doing: (s) => s.type === "started" && !isReview(s.name),
+    review: (s) => s.type === "started" && isReview(s.name),
     done: (s) => s.type === "completed",
   }[column];
   const state = (issue.states ?? []).filter(fits).sort((a, b) => a.position - b.position)[0];

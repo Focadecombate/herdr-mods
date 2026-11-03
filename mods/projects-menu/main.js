@@ -215,9 +215,6 @@ export default class ProjectsMenu extends View {
     return [];
   }
 
-  // Setup & teardown…: makes the repo's folder and both scripts from a template when missing,
-  // then opens them in the user's editor ($EDITOR from the login shell, else nano) in a new
-  // space on this computer.
   // A folder's color: a theme color name, or null for none (the accent).
   setColor(folderId, color) {
     const n = read();
@@ -246,6 +243,9 @@ export default class ProjectsMenu extends View {
       .children(COLORS.map(swatch));
   }
 
+  // Setup & teardown…: makes the repo's folder and both scripts from a template when missing,
+  // then opens them in the user's editor ($EDITOR from the login shell, else nano) in a new
+  // space on this computer.
   editScripts(proj, cx) {
     const dir = repoDir(proj.same);
     cx.spawn(async () => {
