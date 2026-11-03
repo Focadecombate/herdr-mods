@@ -15,8 +15,9 @@ const filePath = () => `${appHome()}/prompts.json`;
 export default class Prompts extends View {
   init(_props, cx) {
     // Read before the dialog takes focus: afterwards focused() is this dialog.
-    const f = focused();
-    this.target = f?.agent ?? f?.terminal ?? null;
+    this.target = focused()?.agent ?? null;
+    this.loaded = false;
+    this.sent = false;
     this.prompts = DEFAULTS;
     this.problem = null;
     this.at = 0;
@@ -30,6 +31,7 @@ export default class Prompts extends View {
     cx.spawn(async (cx) => {
       const path = filePath();
       ({ prompts: this.prompts, problem: this.problem } = parsePrompts(await readTextFile(path), path));
+      this.loaded = true;
       cx.notify();
     });
   }
@@ -43,11 +45,13 @@ export default class Prompts extends View {
   }
 
   send(p) {
-    if (!p || !this.target) return;
+    if (!p || !this.target || !this.loaded || this.sent) return;
+    this.sent = true;
     this.close();
     const fail = (body) => notify({ title: `Could not send ${p.name}`, body, level: "warning" });
-    hc(["send", this.target, p.text]).then(
-      (r) => { if (r.code !== 0) fail(r.stderr.trim()); },
+    // "--" keeps a prompt starting with "-" from being read as a flag. hc prints its error JSON to stdout.
+    hc(["send", this.target, "--", p.text]).then(
+      (r) => { if (r.code !== 0) fail((r.stderr.trim() || r.stdout.trim())); },
       (e) => fail(String(e?.message ?? e)),
     );
   }

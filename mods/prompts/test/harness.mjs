@@ -86,7 +86,7 @@ await test("Enter sends the picked prompt to the focused agent, then closes", as
   v.input.type("verify", cx);
   v.input.submit(cx);
   await settle();
-  assert.deepEqual(world.hcCalls, [["send", "m1/t7", "/verify"]]);
+  assert.deepEqual(world.hcCalls, [["send", "m1/t7", "--", "/verify"]]);
   assert.deepEqual(world.closed, ["ov1"]);
   assert.equal(world.notes.length, 0);
 });
@@ -95,13 +95,31 @@ await test("Down moves the pick", async () => {
   const v = await open({ focused: AGENT });
   v.move(1);
   v.input.submit(cx);
-  assert.deepEqual(world.hcCalls, [["send", "m1/t7", "/verify"]]);
+  assert.deepEqual(world.hcCalls, [["send", "m1/t7", "--", "/verify"]]);
 });
 
-await test("falls back to the focused terminal when no agent is set; never passes --force", async () => {
+await test("a terminal without an agent gets nothing, and the palette says so", async () => {
   const v = await open({ focused: { ...AGENT, agent: null } });
+  assert.ok(shown(v).some((s) => s.includes("No agent is focused")));
   v.input.submit(cx);
-  assert.deepEqual(world.hcCalls, [["send", "t3", "/code-review"]]);
+  await settle();
+  assert.deepEqual(world.hcCalls, []);
+});
+
+await test("Enter before prompts.json is read sends nothing; a second Enter sends nothing more", async () => {
+  rmSync(file, { force: true });
+  world.focused = AGENT;
+  world.hcCalls.length = 0;
+  world.props = { overlay: "ov1" };
+  const v = new Prompts();
+  v.init({}, cx);
+  v.input.submit(cx);
+  await settle();
+  assert.deepEqual(world.hcCalls, []);
+  v.input.submit(cx);
+  v.input.submit(cx);
+  await settle();
+  assert.equal(world.hcCalls.length, 1);
 });
 
 await test("a refused send warns with stderr", async () => {
@@ -113,6 +131,15 @@ await test("a refused send warns with stderr", async () => {
   assert.equal(world.notes.length, 1);
   assert.equal(world.notes[0].level, "warning");
   assert.equal(world.notes[0].body, "t7 is blocked");
+});
+
+await test("a refused send with an empty stderr warns with stdout", async () => {
+  const v = await open({ focused: AGENT });
+  world.hcReply = { code: 1, stdout: '{"error":"no such terminal"}\n', stderr: "" };
+  v.input.submit(cx);
+  await settle();
+  world.hcReply = { code: 0, stdout: "", stderr: "" };
+  assert.equal(world.notes[0].body, '{"error":"no such terminal"}');
 });
 
 await test("no agent focused: says so and sends nothing", async () => {
