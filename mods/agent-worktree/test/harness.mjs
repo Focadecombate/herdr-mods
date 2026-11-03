@@ -354,6 +354,17 @@ await test("go(): closes the dialog; with Create more, clears and stays", async 
   v.render();
 });
 
+// The other side of kanban's startWork contract: the dialog honors props.text and props.prompt.
+// Reached from: a kanban card's Start work button.
+await test("props: text prefills Smart and plans it, prompt prefills the agent's message", async () => {
+  const v = await open({ folder: DEMO, machine: null, text: "foc-149-weekly-ci-digests", prompt: "FOC-149: Weekly CI digests" });
+  eq("smart", v.sources.smart.value(), "foc-149-weekly-ci-digests");
+  eq("prompt", v.prompt.value(), "FOC-149: Weekly CI digests");
+  eq("planned like typing", [v.plan.kind, v.plan.branch], ["new", "foc-149-weekly-ci-digests"]);
+  const plain = await open({ folder: DEMO, machine: null });
+  eq("without props, empty", [plain.sources.smart.value(), plain.prompt.value(), plain.plan.kind], ["", "", "empty"]);
+});
+
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);
 if (!process.env.KEEP) rmSync(S, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

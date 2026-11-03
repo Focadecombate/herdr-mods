@@ -1,0 +1,325 @@
+// Runs the kanban mod's issues.js and trackers.js under Node: parsing real-shaped tracker
+// output, linking issues to worktrees, and what moves and Start work ask of acli, curl and
+// the app. Fake `acli` and `curl` first on PATH write their arguments to <scratch>/calls
+// and answer from fixtures, so nothing reaches Jira or Linear.
+//
+//   node mods/kanban/test/harness.mjs        (KEEP=1 leaves the scratch dir)
+//
+// "herdr", "gpui-kit" and "gpui-base" resolve to agent-worktree's test stubs.
+import { register } from "node:module";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const stubsUrl = new URL("../../agent-worktree/test/stubs.mjs", import.meta.url).href;
+register(`data:text/javascript,${encodeURIComponent(`
+  export async function resolve(spec, ctx, next) {
+    return ["herdr", "gpui-kit", "gpui-base"].includes(spec) ? { url: ${JSON.stringify(stubsUrl)}, shortCircuit: true } : next(spec, ctx);
+  }`)}`);
+const { world } = await import(stubsUrl);
+const { columnOf, parseJira, parseLinear, linkWork, withFolders, folderFor, projectFor, branchFor, promptFor, keepCached } = await import("../issues.js");
+const { fetchIssues, moveIssue, startWork } = await import("../trackers.js");
+
+// --- scratch home with fake acli and curl -------------------------------------------
+const S = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "kanban-")));
+const HOME = join(S, "home"), BIN = join(S, "bin"), CALLS = join(S, "calls");
+mkdirSync(HOME); mkdirSync(BIN);
+world.home = HOME;
+world.appHome = join(S, "app");
+mkdirSync(world.appHome);
+world.env = { ...process.env, HOME, PATH: `${BIN}:${process.env.PATH}`, CALLS, FIX: S };
+
+const tool = (name, body) => {
+  writeFileSync(join(BIN, name), `#!/bin/sh\nprintf '%s\\n' "${name}" "$@" "--" >> "$CALLS"\n${body}\n`);
+  chmodSync(join(BIN, name), 0o755);
+};
+// acli: search answers jira.json, or fails like a signed-out acli when $FIX/acli-fails exists.
+tool("acli", `
+if [ -e "$FIX/acli-fails" ]; then echo "not logged in, run: acli jira auth login" >&2; exit 1; fi
+case "$*" in *"workitem search"*) cat "$FIX/jira.json" ;; *) echo '{}' ;; esac`);
+// curl: a mutation answers success. A query answers linear.json for the "ev" login and
+// me.json for the "me" login (told apart by the header file), or a GraphQL auth error for
+// "me" when $FIX/me-fails exists.
+tool("curl", `
+case "$*" in
+  *issueUpdate*) echo '{"data":{"issueUpdate":{"success":true}}}' ;;
+  *linear-me.header*) if [ -e "$FIX/me-fails" ]; then echo '{"errors":[{"message":"Authentication required"}]}'; else cat "$FIX/me.json"; fi ;;
+  *) cat "$FIX/linear.json" ;;
+esac`);
+const calls = () => {
+  let text = "";
+  try { text = readFileSync(CALLS, "utf8"); } catch {}
+  return text.split("--\n").filter(Boolean).map((c) => c.trim().split("\n"));
+};
+const resetCalls = () => rmSync(CALLS, { force: true });
+
+// --- fixtures ----------------------------------------------------------------------------
+// Shaped like real `acli jira workitem search --json` output (acli 1.3.40): no fields.project,
+// and Acme's status names ("Issue created", "In review", "Canceled" under done).
+const jiraIssue = (key, summary, status, category) =>
+  ({ expand: "", id: "1", self: "https://x/rest/api/3/issue/1", key,
+    fields: { summary, status: { name: status, statusCategory: { key: category } } } });
+const JIRA = [
+  jiraIssue("FOC-149", "Weekly CI digests", "Issue created", "new"),
+  jiraIssue("FOC-150", "Retry flaky upload", "In review", "indeterminate"),
+  jiraIssue("FOC-151", "Drop legacy export", "In Progress", "indeterminate"),
+  jiraIssue("FOC-140", "Ship the board", "Done", "done"),
+  jiraIssue("FOC-139", "Not needed", "Canceled", "done"),
+];
+writeFileSync(join(S, "jira.json"), JSON.stringify(JIRA));
+
+const ENG_STATES = [
+  { id: "s-backlog", name: "Backlog", type: "backlog", position: 0 },
+  { id: "s-todo", name: "Todo", type: "unstarted", position: 1 },
+  { id: "s-doing", name: "In Progress", type: "started", position: 2 },
+  { id: "s-review", name: "In Review", type: "started", position: 3 },
+  { id: "s-done", name: "Done", type: "completed", position: 4 },
+  { id: "s-cancel", name: "Canceled", type: "canceled", position: 5 },
+];
+const linearIssue = (id, identifier, title, stateId, states = ENG_STATES) => {
+  const s = states.find((x) => x.id === stateId);
+  return { id, identifier, title, url: `https://linear.app/acme/issue/${identifier}`, state: { name: s.name, type: s.type },
+    team: { key: identifier.split("-")[0], states: { nodes: states } } };
+};
+const LINEAR = { data: { viewer: { assignedIssues: { nodes: [
+  linearIssue("u-12", "ENG-12", "Fix login redirect", "s-review"),
+  linearIssue("u-13", "ENG-13", "Triage dashboards", "s-backlog"),
+  linearIssue("u-14", "ENG-14", "Old idea", "s-cancel"),
+] } } } };
+writeFileSync(join(S, "linear.json"), JSON.stringify(LINEAR));
+const ME_STATES = ENG_STATES.map((x) => ({ ...x, id: `me-${x.id}` }));
+writeFileSync(join(S, "me.json"), JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [
+  linearIssue("u-3", "ME-3", "Personal chore", "me-s-todo", ME_STATES),
+] } } } }));
+// Two Linear logins: "ev" (team ENG) and "me" (team ME), one Jira.
+const HEADER = join(S, "linear-ev.header"), ME_HEADER = join(S, "linear-me.header");
+writeFileSync(HEADER, "Authorization: lin_api_SECRET\n");
+writeFileSync(ME_HEADER, "Authorization: lin_api_MINE\n");
+const CFG = {
+  jira: { site: "acme.atlassian.net" },
+  linear: { ev: { headerFile: HEADER }, me: { headerFile: ME_HEADER } },
+  projects: {
+    "~/projects/acme/backend": { tracker: "jira", project: "FOC" },
+    "~/projects/acme/widgets": { tracker: "linear", account: "ev", team: "ENG" },
+    "/abs/personal": { tracker: "linear", account: "me" },
+  },
+};
+
+// --- runner ----------------------------------------------------------------------------
+let failed = 0;
+// Compares by value; object key order does not matter.
+const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
+const eq = (what, got, want) => {
+  if (canon(got) !== canon(want)) throw new Error(`${what}: got ${canon(got)}, want ${canon(want)}`);
+};
+async function test(name, f) {
+  world.errors = [];
+  resetCalls();
+  try {
+    await f();
+    if (world.errors.length) throw world.errors[0];
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n     ${e?.stack ?? e}`);
+  }
+}
+const pick = (issues) => issues.map((i) => [i.key, i.column, i.status]);
+
+// Reached from: the board's columns (Alt+K), every refresh.
+await test("parseJira: keys, columns by status category, review by name, browse URLs", async () => {
+  const issues = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  eq("columns, canceled dropped", pick(issues), [
+    ["FOC-149", "todo", "Issue created"], ["FOC-150", "review", "In review"], ["FOC-151", "doing", "In Progress"], ["FOC-140", "done", "Done"],
+  ]);
+  eq("first", { ...issues[0] }, {
+    tracker: "jira", account: "jira", id: "FOC-149", key: "FOC-149", title: "Weekly CI digests", status: "Issue created", column: "todo",
+    url: "https://acme.atlassian.net/browse/FOC-149", team: "FOC",
+  });
+  eq("empty", parseJira("[]", "acme.atlassian.net"), []);
+});
+
+// Reached from: the board's columns (Alt+K), every refresh.
+await test("parseLinear: state types to columns, review by name, canceled dropped, errors thrown", async () => {
+  const issues = parseLinear(JSON.stringify(LINEAR), "ev");
+  eq("columns", pick(issues), [["ENG-12", "review", "In Review"], ["ENG-13", "todo", "Backlog"]]);
+  eq("ids and links", [issues[0].tracker, issues[0].account, issues[0].id, issues[0].team, issues[0].url], ["linear", "ev", "u-12", "ENG", "https://linear.app/acme/issue/ENG-12"]);
+  eq("team states kept for moves", issues[0].states.map((s) => s.id), ENG_STATES.map((s) => s.id));
+  let err = null;
+  try { parseLinear(JSON.stringify({ errors: [{ message: "Authentication required" }] }), "ev"); } catch (e) { err = e.message; }
+  eq("error", err, "Authentication required");
+  eq("columnOf canceled", columnOf("linear", "Canceled", "canceled"), null);
+});
+
+// Reached from: a card's PR and CI line, and its jump to the worktree.
+await test("linkWork: a branch links by key, any case, never a longer number", async () => {
+  const issues = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  const pr = { number: 7, state: "OPEN", title: "Digests", url: "https://github.com/a/b/pull/7", ci: "pass", jobs: [] };
+  const index = [
+    { project: "esteira", machine: null, path: "/w/esteira/foc-149-weekly", branch: "foc-149-weekly-ci-digests", main: "/p/esteira", pr },
+    { project: "esteira", machine: "box", path: "/w/esteira/feat", branch: "feature/FOC-149", main: "/p/esteira", pr: null },
+    { project: "esteira", machine: null, path: "/w/esteira/foc-1490", branch: "FOC-1490-other", main: "/p/esteira", pr: null },
+    { project: "esteira", machine: null, path: "/p/esteira", branch: null, main: "/p/esteira", pr: null },
+  ];
+  const cards = linkWork(issues, index);
+  eq("FOC-149", cards[0].links, [
+    { path: "/w/esteira/foc-149-weekly", machine: null, branch: "foc-149-weekly-ci-digests", pr },
+    { path: "/w/esteira/feat", machine: "box", branch: "feature/FOC-149", pr: null },
+  ]);
+  eq("others have none", cards.slice(1).map((c) => c.links.length), [0, 0, 0]);
+  eq("cards keep the issue", [cards[0].key, cards[0].column], ["FOC-149", "todo"]);
+});
+
+// Reached from: a card's Move menu, Jira issue.
+await test("moveIssue Jira: transitions by status name, configured names win", async () => {
+  const [, review] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  await moveIssue(review, "done", CFG);
+  eq("default name", calls(), [["acli", "jira", "workitem", "transition", "--key", "FOC-150", "--status", "Done", "--yes"]]);
+  resetCalls();
+  await moveIssue(review, "review", { ...CFG, jira: { ...CFG.jira, statuses: { review: "In review" } } });
+  eq("configured name", calls()[0].slice(-4), ["FOC-150", "--status", "In review", "--yes"]);
+  writeFileSync(join(S, "acli-fails"), "");
+  let err = null;
+  try { await moveIssue(review, "done", CFG); } catch (e) { err = e.message; }
+  rmSync(join(S, "acli-fails"));
+  eq("failure says why", err, "not logged in, run: acli jira auth login");
+});
+
+// Reached from: a card's Move menu, Linear issue.
+await test("moveIssue Linear: picks the team's state, sends it with the key file, never the key", async () => {
+  const [eng12, eng13] = parseLinear(JSON.stringify(LINEAR), "ev");
+  await moveIssue(eng13, "review", CFG);
+  const [call] = calls();
+  eq("curl", call[0], "curl");
+  const argv = call.join(" ");
+  eq("header from its own login's file", [call.includes(`@${HEADER}`), call.includes(`@${ME_HEADER}`)], [true, false]);
+  eq("key not in argv", argv.includes("lin_api_SECRET"), false);
+  eq("mutation for the issue", [argv.includes("issueUpdate"), argv.includes("u-13"), argv.includes("s-review")], [true, true, true]);
+  resetCalls();
+  await moveIssue(eng12, "doing", CFG);
+  eq("started, not review", calls()[0].join(" ").includes("s-doing"), true);
+
+  const noReview = ENG_STATES.filter((s) => s.id !== "s-review");
+  const [bare] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-20", "OPS-20", "x", "s-todo", noReview)] } } } }), "ev");
+  let err = null;
+  try { await moveIssue(bare, "review", CFG); } catch (e) { err = e.message; }
+  eq("no review state", err, "No In review state in team OPS");
+});
+
+// Reached from: opening the board (Alt+K) and its refresh.
+await test("fetchIssues: one tracker failing leaves the other on the board", async () => {
+  let r = await fetchIssues(CFG);
+  eq("every login", r.issues.map((i) => [i.key, i.account]).sort(), [
+    ["ENG-12", "ev"], ["ENG-13", "ev"], ["FOC-140", "jira"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["ME-3", "me"],
+  ]);
+  eq("no errors", [r.errors, r.failed], [[], []]);
+  eq("each Linear login asked once", calls().filter((c) => c[0] === "curl").length, 2);
+  eq("acli asked for my issues as JSON", calls().find((c) => c[0] === "acli").slice(1, 4), ["jira", "workitem", "search"]);
+
+  writeFileSync(join(S, "acli-fails"), "");
+  resetCalls();
+  r = await fetchIssues(CFG);
+  rmSync(join(S, "acli-fails"));
+  eq("linear still shows", r.issues.map((i) => i.key).sort(), ["ENG-12", "ENG-13", "ME-3"]);
+  eq("jira error", r.errors, ["Jira: not logged in, run: acli jira auth login"]);
+  eq("jira failed", r.failed, ["jira"]);
+
+  writeFileSync(join(S, "me-fails"), "");
+  r = await fetchIssues(CFG);
+  rmSync(join(S, "me-fails"));
+  eq("one Linear login failing", r.errors, ["Linear (me): Authentication required"]);
+  eq("me failed", r.failed, ["me"]);
+  eq("the rest still show", r.issues.some((i) => i.key === "ENG-12") && r.issues.some((i) => i.key === "FOC-149"), true);
+
+  resetCalls();
+  r = await fetchIssues({ linear: { ev: CFG.linear.ev } });
+  eq("unconfigured tracker is not asked", calls().map((c) => c[0]), ["curl"]);
+  eq("and is no error", r.errors, []);
+});
+
+// Reached from: a card's project label, and Start work's folder.
+await test("projectFor: each issue to the project whose tracker login and team match", async () => {
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const me3 = parseLinear(readFileSync(join(S, "me.json"), "utf8"), "me")[0];
+  eq("jira by project key", projectFor(focus, CFG, HOME), `${HOME}/projects/acme/backend`);
+  eq("linear by login and team", projectFor(eng12, CFG, HOME), `${HOME}/projects/acme/widgets`);
+  eq("linear login with no team filter", projectFor(me3, CFG, HOME), "/abs/personal");
+  eq("same team, other login", projectFor({ ...eng12, account: "me", team: "ENG" }, { projects: { "/x": { tracker: "linear", account: "ev", team: "ENG" } } }, HOME), null);
+  eq("unmapped jira project", projectFor({ ...focus, team: "OPS" }, CFG, HOME), null);
+  eq("config not read yet (cached cards draw first)", projectFor(focus, undefined, HOME), null);
+});
+
+// Reached from: opening the board, which reads kanban.json, "projects.folders" and "projects.known".
+await test("withFolders: a folder's tracker covers its projects, by hand or by path; explicit entries win", async () => {
+  const folders = {
+    folders: [{ id: "f1", name: "const", path: null }, { id: "f2", name: "EV", path: "/p/acme" }, { id: "f3", name: "personal", path: null }],
+    of: { "|/p/acme/backend": "f1", "|/p/acme/frontend": "f1", "|/p/acme/moved-out": null, "|/p/mine": "f3" },
+  };
+  const known = {
+    "|/p/acme/backend": { on: null, main: "/p/acme/backend", name: "backend" },
+    "|/p/acme/frontend": { on: null, main: "/p/acme/frontend", name: "frontend" },
+    "|/p/acme/widgets": { on: null, main: "/p/acme/widgets", name: "widgets" },
+    "|/p/acme/moved-out": { on: null, main: "/p/acme/moved-out", name: "moved-out" },
+    "box|/p/acme/remote": { on: "box", main: "/p/acme/remote", name: "remote" },
+    "|/p/mine": { on: null, main: "/p/mine", name: "mine" },
+  };
+  const cfg = {
+    folders: { const: { tracker: "jira" }, ev: { tracker: "linear", account: "ev" } },
+    projects: { "/p/acme/frontend": { tracker: "linear", account: "me" } },
+  };
+  const out = withFolders(cfg, folders, known);
+  eq("projects", Object.entries(out.projects), [
+    ["/p/acme/frontend", { tracker: "linear", account: "me" }],
+    ["/p/acme/backend", { tracker: "jira" }],
+    ["/p/acme/widgets", { tracker: "linear", account: "ev" }],
+  ]);
+  eq("cfg untouched", Object.keys(cfg.projects), ["/p/acme/frontend"]);
+  eq("no folders: same projects", withFolders({ projects: { "/x": { tracker: "jira" } } }, folders, known).projects, { "/x": { tracker: "jira" } });
+});
+
+// Reached from: a card's colored edge and folder name.
+await test("folderFor: a project's folder, by hand or by path, for its color", async () => {
+  const folders = {
+    folders: [{ id: "f1", name: "const", path: null, color: "ansi4" }, { id: "f2", name: "ev", path: "/p/acme" }],
+    of: { "|/p/acme/backend": "f1", "|/p/acme/out": null },
+  };
+  eq("by hand", folderFor("/p/acme/backend", folders)?.color, "ansi4");
+  eq("by path", folderFor("/p/acme/widgets", folders)?.name, "ev");
+  eq("taken out by hand", folderFor("/p/acme/out", folders), null);
+  eq("none", folderFor("/elsewhere", folders), null);
+  eq("no folders yet", folderFor("/p/acme/backend", undefined), null);
+});
+
+// Reached from: the board's cache, when a refresh has a login failing.
+await test("keepCached: a failed login keeps its cached cards, the rest come fresh", async () => {
+  const cached = [...parseJira(JSON.stringify(JIRA), "acme.atlassian.net"), ...parseLinear(JSON.stringify(LINEAR), "ev")];
+  const freshEv = parseLinear(JSON.stringify(LINEAR), "ev").slice(0, 1);
+  const kept = keepCached({ issues: freshEv, errors: ["Jira: down"], failed: ["jira"] }, cached);
+  eq("fresh ev, cached jira", kept.map((i) => [i.key, i.account]), [
+    ["ENG-12", "ev"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["FOC-140", "jira"],
+  ]);
+  eq("nothing failed: only fresh", keepCached({ issues: freshEv, errors: [], failed: [] }, cached).map((i) => i.key), ["ENG-12"]);
+  eq("no cache", keepCached({ issues: freshEv, errors: ["x"], failed: ["jira"] }, null).map((i) => i.key), ["ENG-12"]);
+});
+
+// Reached from: a card's Start work button.
+await test("startWork: opens the Create worktree dialog with branch, prompt and the team's repo", async () => {
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  eq("branch", branchFor(focus), "foc-149-weekly-ci-digests");
+  eq("long titles", branchFor({ ...focus, title: "A very long title that keeps going well past the limit of a branch" }).length <= 48, true);
+  eq("prompt", promptFor(focus), "FOC-149: Weekly CI digests\nhttps://acme.atlassian.net/browse/FOC-149");
+
+  world.opened = [];
+  startWork(focus, CFG);
+  eq("dialog", { mod: world.opened[0].mod, props: world.opened[0].props }, {
+    mod: "agent-worktree",
+    props: { text: "foc-149-weekly-ci-digests", prompt: promptFor(focus), folder: `${HOME}/projects/acme/backend` },
+  });
+  startWork(focus, { ...CFG, projects: {} });
+  eq("no project: no folder", "folder" in world.opened[1].props, false);
+});
+
+console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);
+if (!process.env.KEEP) rmSync(S, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);

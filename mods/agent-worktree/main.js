@@ -173,6 +173,9 @@ export default class AgentWorktree extends View {
       if (first) this.pickBase(first, cx);
     });
     this.sources.smart.focus();
+    // Prefilled by another mod (kanban's Start work): the name to read, the agent's first message.
+    if (p.prompt) this.prompt.set_value(p.prompt);
+    if (p.text) { this.sources.smart.set_value(p.text); this.changed(cx); }
 
     cx.spawn(async (cx) => {
       // Copies come from open spaces and the sidebar's known projects. This computer's
