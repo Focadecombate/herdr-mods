@@ -10,6 +10,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | | Per worktree: CI per job under its PR (click a job for its log), `↑ahead ↓behind`, **Resume <agent>** on closed worktrees (`claude --continue`, `opencode --continue`), **Create PR** for pushed branches, **Clean up** for merged ones. Repo icons from the repo or its GitHub org. |
 | `projects-menu` | The popup for the Projects tree's folders: right-click a project to move it into a folder (or make one) or remove it (closes its spaces; files stay), right-click a folder to rename or delete it, or the folder button in the header for a new one. The header archive button (shown when a PR is merged or closed) cleans up every such worktree across projects and machines. A folder named with a path (`~/projects/acme`) collects every project under it. |
 | `jump` | **Alt+G**: search every worktree and agent on every machine; agents waiting on you first. Enter switches to it, or opens a space. |
+| `nvim` | **Alt+E**: Neovim beside the focused pane, in its folder. One per tab: press again to hide it (it keeps running), again to bring it back. |
 | `kanban` | **Alt+I**: the issues assigned to you in Jira and Linear, in To do, In progress, In review and Done. A card starts a worktree for the issue (the Create worktree dialog, prefilled), opens it in the browser, moves to another column (written back to the tracker), and lists the worktrees whose branch names its key, with PR and CI. Setup below. |
 | `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
@@ -56,6 +57,7 @@ come from the issue; the default is `"{key}: {title}\n{url}"`. For example,
 
 `node mods/agent-worktree/test/harness.mjs` and `node mods/projects-menu/test/harness.mjs` run the
 create and remove paths against scratch repos with real git (gh and Herdr stubbed).
+`node mods/nvim/test/harness.mjs` runs the Alt+E toggle's three states and the double press.
 `node mods/kanban/test/harness.mjs` runs the kanban parsing, moves and Start work against fake
 `acli` and `curl`.
 

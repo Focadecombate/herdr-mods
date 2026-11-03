@@ -4,7 +4,8 @@
     "alt-a": "projects.automations",
     "alt-g": "mod.open:jump",
     "alt-o": "mod.open:overview",
-    "alt-i": "mod.open:kanban"
+    "alt-i": "mod.open:kanban",
+    "alt-e": "mod.open:nvim"
   },
   "terminal": {
     "shift-enter": "send:\u001b\r"
