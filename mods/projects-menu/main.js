@@ -32,6 +32,8 @@ const ICONS = "projects.icons.v2"; // the sidebar's: { [same]: path under ~/.con
 // folder name. Its own scripts live in ~/.config/herdr-app/repos/<same with "/" as "_">/.
 const repoId = (same) => same.replace(/\//g, "_");
 const repoDir = (same) => `${appHome()}/repos/${repoId(same)}`;
+// One worktree, as projects' key(): the same path can exist on two machines.
+const wid = (w) => `${w.on ?? ""}|${w.path}`;
 async function sameOf(main, on) {
   const r = await exec("git", ["remote", "get-url", "origin"], { cwd: main, on }).catch(() => null);
   const url = r?.code === 0 ? (r.stdout ?? "").trim() : "";
@@ -363,7 +365,7 @@ export default class ProjectsMenu extends View {
       const dirty = [];
       for (const w of list) {
         const r = await exec("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: w.path, on: w.on });
-        if (r.code !== 0 || (r.stdout ?? "").trim()) dirty.push(w.path);
+        if (r.code !== 0 || (r.stdout ?? "").trim()) dirty.push(wid(w));
       }
       this.cleaning.dirty = dirty;
       cx.notify();
@@ -377,13 +379,12 @@ export default class ProjectsMenu extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const removed = [], kept = [], failed = [];
-      const same = props()?.project?.same;
       for (const w of c.list) {
-        if (c.dirty.includes(w.path)) { kept.push(w.branch); continue; }
-        if (!c.anyway?.includes(w.path)) {
+        if (c.dirty.includes(wid(w))) { kept.push(w.branch); continue; }
+        if (!c.anyway?.includes(wid(w))) {
           c.status = `teardown.sh in ${w.branch}…`;
           cx.notify();
-          const td = await teardown(w, same ?? await sameOf(w.main, w.on));
+          const td = await teardown(w, w.same ?? props()?.project?.same ?? await sameOf(w.main, w.on));
           if (!td.ok) { failed.push({ ...w, output: td.output }); continue; }
         }
         for (const id of w.spaces ?? []) await run("space.close", { id, confirmed: true });
@@ -396,7 +397,7 @@ export default class ProjectsMenu extends View {
       if (removed.length || !failed.length) notify({ title: `Cleaned up ${removed.length} worktree${removed.length === 1 ? "" : "s"}`, body: kept.length ? `Kept ${kept.join(", ")}: uncommitted changes` : undefined, level: "success" });
       if (!failed.length) { this.close(); return; }
       // Stay open on the ones whose teardown.sh failed: their output, and Remove anyway.
-      this.cleaning = { list: failed, dirty: [], failed: true, anyway: failed.map((w) => w.path) };
+      this.cleaning = { list: failed, dirty: [], failed: true, anyway: failed.map(wid) };
       cx.notify();
     });
   }
@@ -414,7 +415,7 @@ export default class ProjectsMenu extends View {
         : "Their PRs are merged or closed. Runs teardown.sh, then removes each worktree and its branch, and closes its spaces."))
       .when(Boolean(c.failed), (el) => el.child(this.output(t, "c-out", c.list.map((w) => `── ${w.branch}\n${w.output}`).join("\n"))))
       .child(v_flex().gap(1).max_h(150).overflow_y_scroll().text_size(11.5).children(c.list.map((w, i) => {
-        const dirty = c.dirty?.includes(w.path);
+        const dirty = c.dirty?.includes(wid(w));
         return h_flex().id(`c-${i}`).gap(6).items_center()
           .child(div().flex_none().text_color(w.state === "MERGED" ? t.ansi5 : t.ansi1).child(`#${w.pr}`))
           .child(div().flex_1().min_w(0).truncate().text_color(dirty ? t.dim : t.foreground).child(w.branch))

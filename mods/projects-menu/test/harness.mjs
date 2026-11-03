@@ -161,6 +161,36 @@ await test("Clean up all: worktrees of two repos, each with its own main and tea
   eq("closed", world.closed, ["ov"]);
 });
 
+await test("Clean up all: the same path on two machines is tracked apart", async () => {
+  writeFileSync(join(DIR, "teardown.sh"), "# nothing\n");
+  world.machines.push({ name: "m1", layout: "ready" });
+  const a = addWt("two-m");
+  const remote = { ...a, on: "m1", pr: 1, state: "MERGED" }, local = { ...a, pr: 1, state: "MERGED" };
+  const v = await open({ kind: "cleanup", list: [remote, local] });
+  await settle();
+  eq("both clean", v.cleaning.dirty, []);
+  v.cleaning.dirty = [`m1|${a.path}`];
+  world.execs.length = 0;
+  v.cleanup(cx);
+  await settle();
+  eq("remote copy untouched", world.execs.some((e) => e.on === "m1" && e.args[0] === "worktree" && e.args[1] === "remove"), false);
+  eq("local copy removed", existsSync(a.path), false);
+  world.machines.pop();
+});
+
+await test("Clean up all: an item's own repo identity picks teardown.sh", async () => {
+  const other = join(APP, "repos", "acme_elsewhere");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "teardown.sh"), `echo ran > ${S}/td-same\n`);
+  writeFileSync(join(DIR, "teardown.sh"), "# nothing\n");
+  const a = addWt("same-one");
+  const v = await open({ kind: "cleanup", list: [{ ...a, pr: 1, state: "MERGED", same: "acme/elsewhere" }] });
+  await settle();
+  v.cleanup(cx);
+  await settle();
+  eq("its teardown ran", existsSync(join(S, "td-same")), true);
+});
+
 await test("folder color: a swatch sets the folder's color, none clears it", async () => {
   world.shared["projects.folders"] = { folders: [{ id: "f1", name: "const", path: null }, { id: "f2", name: "ev", path: null }], of: {} };
   const v = await open({ kind: "folder", folder: "f1" });
