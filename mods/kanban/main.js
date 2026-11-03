@@ -5,12 +5,13 @@
 // it in the browser, moves it to another column (written back to the tracker), and lists
 // the worktrees whose branch names it, with their PR and CI from shared "projects.index".
 // Opens on the last fetch (localStorage "cache", kept across restarts), then fetches on open
-// and every 60 s while open; a login that fails keeps its cached cards. r refreshes, Esc closes.
+// and every 60 s while open; a login that fails keeps its cached cards. Chips in the header
+// pick the sources shown (localStorage "hidden"). r refreshes, Esc closes.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, exec, home, notify, props, closeOverlay, readTextFile, run, shared, theme } from "herdr";
-import { COLUMNS, folderFor, keepCached, linkWork, projectFor, withFolders } from "./issues.js";
+import { COLUMNS, folderFor, keepCached, linkWork, projectFor, sourcesOf, withFolders } from "./issues.js";
 import { fetchIssues, moveIssue, startWork } from "./trackers.js";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -25,6 +26,7 @@ const EXAMPLE = `{
 
 const configPath = () => `${appHome()}/kanban.json`;
 const CACHE = "cache"; // localStorage: { at: ms, issues: Issue[] }
+const HIDDEN = "hidden"; // localStorage: the accounts switched off in the filter
 
 function readCache() {
   try { return JSON.parse(localStorage.getItem(CACHE) ?? "null"); } catch { return null; }
@@ -46,6 +48,7 @@ export default class Kanban extends View {
     const cache = readCache();
     this.issues = cache?.issues ?? [];
     this.updatedAt = cache?.at ?? null;
+    this.hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN) ?? "[]"));
     this.errors = [];
     this.loading = false;
     this.menu = null;        // the key of the card whose Move menu is open
@@ -58,6 +61,13 @@ export default class Kanban extends View {
 
   close() {
     closeOverlay(props().overlay);
+  }
+
+  toggleSource(account, cx) {
+    if (this.hidden.has(account)) this.hidden.delete(account);
+    else this.hidden.add(account);
+    localStorage.setItem(HIDDEN, JSON.stringify([...this.hidden]));
+    cx.notify();
   }
 
   // kanban.json with folders turned into projects, read again each time so edits show.
@@ -207,6 +217,22 @@ export default class Kanban extends View {
         .children(cards.map((c) => this.card(c, t))));
   }
 
+  // One chip per source; a click shows or hides its cards. Hidden ones are dimmed.
+  sourceChips(t) {
+    return h_flex().flex_none().gap(6).items_center()
+      .children(sourcesOf(this.config).map(({ account, label }) => {
+        const on = !this.hidden.has(account);
+        const n = this.issues.filter((i) => i.account === account).length;
+        return h_flex().id(`src-${account}`).flex_none().h(24).px(9).gap(6).rounded(12).items_center().cursor_pointer().text_size(11.5)
+          .border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.popover).text_color(on ? t.foreground : t.dim)
+          .hover((el) => el.opacity(0.85))
+          .on_click((_e, cx) => this.toggleSource(account, cx))
+          .child(svg(ICON(on ? "check" : "minus")).size(11).flex_none().text_color(on ? t.accent : t.dim))
+          .child(label)
+          .child(div().text_color(t.dim).child(String(n)));
+      }));
+  }
+
   setup(t) {
     return v_flex().p(24).gap(10).text_size(12.5).text_color(t.muted)
       .when(Boolean(this.configError), (el) => el.child(div().text_color(t.ansi1).child(this.configError)))
@@ -218,9 +244,11 @@ export default class Kanban extends View {
 
   render() {
     const t = theme();
-    const cards = linkWork(this.issues, shared("projects.index") ?? []);
+    const shown = this.issues.filter((i) => !this.hidden.has(i.account));
+    const cards = linkWork(shown, shared("projects.index") ?? []);
+    const count = shown.length === this.issues.length ? `${cards.length} issues` : `${cards.length} of ${this.issues.length} issues`;
     const status = [
-      this.updatedAt ? `${cards.length} issues · updated ${ago(this.updatedAt)}` : "",
+      this.updatedAt ? `${count} · updated ${ago(this.updatedAt)}` : "",
       this.loading ? "refreshing…" : "",
     ].filter(Boolean).join(" · ");
     const body = this.config === null
@@ -237,6 +265,7 @@ export default class Kanban extends View {
       .child(h_flex().px(24).pt(20).pb(12).gap(12).items_center().border_b(1).border_color(t.border)
         .child(svg(ICON("layers")).size(18).flex_none().text_color(t.accent))
         .child(div().flex_none().font_semibold().text_size(17).child("Kanban"))
+        .child(this.sourceChips(t))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(status))
         .child(div().flex_none().text_size(11).text_color(t.dim).child("r refresh · Esc"))
         .child(div().id("close").flex_none().p(4).rounded(6).cursor_pointer().text_color(t.dim)

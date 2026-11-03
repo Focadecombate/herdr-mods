@@ -156,6 +156,10 @@ export function projectFor(issue: Issue, cfg: KanbanConfig, home: string): strin
  *  no trailing dash. */
 export function branchFor(issue: Issue): string;
 
+/** The board's sources, one per login, for the filter chips: Jira first, then each Linear
+ *  login in config order, labelled "Jira" and "Linear · <name>". Empty when cfg is not read. */
+export function sourcesOf(cfg: KanbanConfig | undefined): { account: string; label: string }[];
+
 /** The board after a refresh: the fresh issues, plus the cached issues of every account that
  *  failed this time, so a login that is down shows its last cards instead of none. */
 export function keepCached(fresh: FetchResult, cached: Issue[] | null): Issue[];

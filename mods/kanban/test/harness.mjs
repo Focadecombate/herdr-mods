@@ -17,7 +17,7 @@ register(`data:text/javascript,${encodeURIComponent(`
     return ["herdr", "gpui-kit", "gpui-base"].includes(spec) ? { url: ${JSON.stringify(stubsUrl)}, shortCircuit: true } : next(spec, ctx);
   }`)}`);
 const { world } = await import(stubsUrl);
-const { columnOf, parseJira, parseLinear, linkWork, withFolders, folderFor, projectFor, branchFor, promptFor, keepCached } = await import("../issues.js");
+const { columnOf, parseJira, parseLinear, linkWork, withFolders, folderFor, projectFor, branchFor, promptFor, keepCached, sourcesOf } = await import("../issues.js");
 const { fetchIssues, moveIssue, startWork } = await import("../trackers.js");
 
 // --- scratch home with fake acli and curl -------------------------------------------
@@ -301,6 +301,16 @@ await test("keepCached: a failed login keeps its cached cards, the rest come fre
   ]);
   eq("nothing failed: only fresh", keepCached({ issues: freshEv, errors: [], failed: [] }, cached).map((i) => i.key), ["ENG-12"]);
   eq("no cache", keepCached({ issues: freshEv, errors: ["x"], failed: ["jira"] }, null).map((i) => i.key), ["ENG-12"]);
+});
+
+// Reached from: the source chips in the board's header (the filter).
+await test("sourcesOf: one chip per login, in config order, even with no issues", async () => {
+  eq("all", sourcesOf(CFG), [
+    { account: "jira", label: "Jira" }, { account: "ev", label: "Linear · ev" }, { account: "me", label: "Linear · me" },
+  ]);
+  eq("linear only", sourcesOf({ linear: { ev: CFG.linear.ev } }), [{ account: "ev", label: "Linear · ev" }]);
+  eq("nothing configured", sourcesOf({}), []);
+  eq("config not read yet", sourcesOf(undefined), []);
 });
 
 // Reached from: a card's Start work button.

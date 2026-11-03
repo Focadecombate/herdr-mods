@@ -126,6 +126,13 @@ export function branchFor(issue) {
   return slug.slice(0, 48).replace(/-+$/, "");
 }
 
+export function sourcesOf(cfg) {
+  return [
+    ...(cfg?.jira ? [{ account: "jira", label: "Jira" }] : []),
+    ...Object.keys(cfg?.linear ?? {}).map((name) => ({ account: name, label: `Linear · ${name}` })),
+  ];
+}
+
 export function keepCached(fresh, cached) {
   const stale = (cached ?? []).filter((issue) => fresh.failed.includes(issue.account));
   return [...fresh.issues, ...stale];
