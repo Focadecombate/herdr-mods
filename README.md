@@ -15,6 +15,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `prompts` | **Alt+Shift+P**: a palette of saved prompts. Enter sends the picked one to the agent that was focused (never to a blocked one). Prompts live in `prompts.json`, below. |
 | `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
+| `reviewer` | [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) (MIT), the Changes panel in `layouts/orca.json`: a pull-request style review of the diff, comments sent to the agent. Changed here: "vs main" diffs against `origin/main`, and a **Fetch** button runs `git fetch origin`. |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
 Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-automations)
@@ -91,8 +92,6 @@ never removes a project or folder.
 ## Needs
 
 - `git`, and `gh` signed in for PR and CI badges.
-- The [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) mod as `mods/reviewer`:
-  `layouts/orca.json` shows it in place of the Changes panel.
 - The `activity` mod from [herdr-editor-layout](https://github.com/yama-lei/herdr-editor-layout):
   `layouts/orca.json` shows its Explorer (right-click to rename, delete to Trash, reveal) in place of the Files panel.
 - Agents on PATH in a login shell (`zsh -lc`): the dialog finds agents there,
