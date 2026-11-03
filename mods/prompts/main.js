@@ -30,7 +30,11 @@ export default class Prompts extends View {
     cx.timer.after(300, () => this.input.focus());
     cx.spawn(async (cx) => {
       const path = filePath();
-      ({ prompts: this.prompts, problem: this.problem } = parsePrompts(await readTextFile(path), path));
+      try {
+        ({ prompts: this.prompts, problem: this.problem } = parsePrompts(await readTextFile(path), path));
+      } catch (e) {
+        this.problem = `${path}: ${e?.message ?? e}, showing defaults.`;
+      }
       this.loaded = true;
       cx.notify();
     });
