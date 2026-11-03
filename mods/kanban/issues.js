@@ -133,6 +133,8 @@ export function keepCached(fresh, cached) {
   return [...fresh.issues, ...stale];
 }
 
-export function promptFor(issue) {
-  return `${issue.key}: ${issue.title}\n${issue.url}`;
+export const DEFAULT_PROMPT = "{key}: {title}\n{url}";
+
+export function promptFor(issue, template = DEFAULT_PROMPT) {
+  return template.replace(/\{(key|title|url|status)\}/g, (_m, field) => issue[field]);
 }

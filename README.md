@@ -48,6 +48,10 @@ Linear's settings), `chmod 600`; curl reads it, so the key never shows in `ps`. 
 names the Jira status each column moves to when your workflow's names differ from To Do,
 In Progress, In Review and Done.
 
+`prompt` sets Start work's first prompt for the agent. `{key}`, `{title}`, `{url}` and `{status}`
+come from the issue; the default is `"{key}: {title}\n{url}"`. For example,
+`"prompt": "/plan {key}: {title}\n{url}"`.
+
 ## Tests
 
 `node mods/agent-worktree/test/harness.mjs` and `node mods/projects-menu/test/harness.mjs` run the

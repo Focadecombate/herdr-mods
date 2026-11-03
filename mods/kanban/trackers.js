@@ -74,6 +74,6 @@ export async function moveIssue(issue, column, cfg) {
 
 export function startWork(issue, cfg) {
   const folder = projectFor(issue, cfg, home());
-  const props = { text: branchFor(issue), prompt: promptFor(issue), ...(folder ? { folder } : {}) };
+  const props = { text: branchFor(issue), prompt: promptFor(issue, cfg.prompt), ...(folder ? { folder } : {}) };
   openOverlay({ mod: "agent-worktree", kind: "dialog", width: 560, height: 0.86, props });
 }

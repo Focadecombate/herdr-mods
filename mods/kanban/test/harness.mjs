@@ -330,6 +330,18 @@ await test("startWork: opens the Create worktree dialog with branch, prompt and 
   eq("no project: no folder", "folder" in world.opened[1].props, false);
 });
 
+// Reached from: a card's Start work button, with "prompt" set in kanban.json.
+await test("startWork: the first prompt follows kanban.json's template", async () => {
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  eq("placeholders", promptFor(focus, "Work on {key} ({status}): {title}\nSee {url}"),
+    "Work on FOC-149 (Issue created): Weekly CI digests\nSee https://acme.atlassian.net/browse/FOC-149");
+  eq("unknown placeholders stay", promptFor(focus, "{key} {nope}"), "FOC-149 {nope}");
+
+  world.opened = [];
+  startWork(focus, { ...CFG, prompt: "/plan {key}: {title}" });
+  eq("dialog prompt", world.opened[0].props.prompt, "/plan FOC-149: Weekly CI digests");
+});
+
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);
 if (!process.env.KEEP) rmSync(S, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

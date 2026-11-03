@@ -76,6 +76,10 @@ export interface KanbanConfig {
    *  `curl -H @file` so a key is never in argv. Each login is asked once, however many
    *  projects use it. */
   linear?: Record<string, { headerFile: string }>;
+  /** Start work's first prompt. {key}, {title}, {url} and {status} are filled from the
+   *  issue; other text, unknown placeholders included, is kept as written.
+   *  Default: DEFAULT_PROMPT, "{key}: {title}\n{url}". */
+  prompt?: string;
   /** Which tracker each Herdr project uses, keyed by its main checkout (~ allowed):
    *  { "~/projects/acme/backend": { tracker: "jira", project: "FOC" },
    *    "~/projects/acme/widgets": { tracker: "linear", account: "ev", team: "WID" } }.
@@ -173,8 +177,11 @@ export function expand(path: string, home: string): string;
  *  failed this time, so a login that is down shows its last cards instead of none. */
 export function keepCached(fresh: FetchResult, cached: Issue[] | null): Issue[];
 
-/** The agent's first message: "<KEY>: <title>\n<url>". */
-export function promptFor(issue: Issue): string;
+export const DEFAULT_PROMPT: string;
+
+/** The agent's first message: template (default DEFAULT_PROMPT) with {key}, {title}, {url}
+ *  and {status} filled from the issue. */
+export function promptFor(issue: Issue, template?: string): string;
 
 export const LINEAR_QUERY: string;
 
@@ -194,7 +201,7 @@ export function fetchIssues(cfg: KanbanConfig): Promise<FetchResult>;
  *  with the tracker's message when the write fails. */
 export function moveIssue(issue: Issue, column: Column, cfg: KanbanConfig): Promise<void>;
 
-/** Opens agent-worktree's dialog: props { text: branchFor, prompt: promptFor, folder? }.
+/** Opens agent-worktree's dialog: props { text: branchFor, prompt: promptFor(issue, cfg.prompt), folder? }.
  *  folder is projectFor(issue); when null it is left out and the dialog uses the focused
  *  space's project. */
 export function startWork(issue: Issue, cfg: KanbanConfig): void;
