@@ -33,16 +33,20 @@ const tool = (name, body) => {
   writeFileSync(join(BIN, name), `#!/bin/sh\nprintf '%s\\n' "${name}" "$@" "--" >> "$CALLS"\n${body}\n`);
   chmodSync(join(BIN, name), 0o755);
 };
-// acli: search answers jira.json, or fails like a signed-out acli when $FIX/acli-fails exists.
+// acli: search answers jira.json, or fails like a signed-out acli when $FIX/acli-fails exists
+// (only the search when $FIX/search-fails exists).
 tool("acli", `
 if [ -e "$FIX/acli-fails" ]; then echo "not logged in, run: acli jira auth login" >&2; exit 1; fi
-case "$*" in *"workitem search"*) cat "$FIX/jira.json" ;; *) echo '{}' ;; esac`);
+case "$*" in
+  *"workitem search"*) if [ -e "$FIX/search-fails" ]; then echo "timed out" >&2; exit 1; fi; cat "$FIX/jira.json" ;;
+  *) echo '{}' ;;
+esac`);
 // curl: a mutation answers success. A query answers linear.json for the "ev" login and
 // me.json for the "me" login (told apart by the header file), or a GraphQL auth error for
 // "me" when $FIX/me-fails exists.
 tool("curl", `
 case "$*" in
-  *issueUpdate*) echo '{"data":{"issueUpdate":{"success":true}}}' ;;
+  *issueUpdate*) if [ -e "$FIX/move-reply.json" ]; then cat "$FIX/move-reply.json"; else echo '{"data":{"issueUpdate":{"success":true}}}'; fi ;;
   *linear-me.header*) if [ -e "$FIX/me-fails" ]; then echo '{"errors":[{"message":"Authentication required"}]}'; else cat "$FIX/me.json"; fi ;;
   *) cat "$FIX/linear.json" ;;
 esac`);
@@ -204,6 +208,25 @@ await test("moveIssue Linear: picks the team's state, sends it with the key file
   let err = null;
   try { await moveIssue(bare, "review", CFG); } catch (e) { err = e.message; }
   eq("no review state", err, "No In review state in team OPS");
+
+  const shuffled = [{ id: "s-ready", name: "Ready for dev", type: "unstarted", position: 7 }, ...ENG_STATES];
+  const [eng30] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-30", "ENG-30", "x", "s-doing", shuffled)] } } } }), "ev");
+  resetCalls();
+  await moveIssue(eng30, "todo", CFG);
+  eq("lowest position wins, not list order", [calls()[0].join(" ").includes("s-todo"), calls()[0].join(" ").includes("s-ready")], [true, false]);
+});
+
+// Reached from: a card's Move, when Linear refuses the write.
+await test("moveIssue Linear: a refused or failed write rejects with Linear's reason", async () => {
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const reject = async () => { try { await moveIssue(eng12, "done", CFG); return null; } catch (e) { return e.message; } };
+  writeFileSync(join(S, "move-reply.json"), JSON.stringify({ errors: [{ message: "Entity not found" }] }));
+  eq("GraphQL error", await reject(), "Entity not found");
+  writeFileSync(join(S, "move-reply.json"), JSON.stringify({ data: { issueUpdate: { success: false } } }));
+  eq("success: false", await reject(), "Linear did not move ENG-12");
+  rmSync(join(S, "move-reply.json"));
+  eq("no such login", await (async () => { try { await moveIssue({ ...eng12, account: "gone" }, "done", CFG); } catch (e) { return e.message; } })(),
+    'No Linear login "gone" in kanban.json');
 });
 
 // Reached from: opening the board (Alt+I) and its refresh.
@@ -371,6 +394,48 @@ await test("board: a refresh asked for during a fetch runs after it", async () =
   v.refresh(cx);
   await settle();
   eq("two searches", searches(), 2);
+});
+
+// Reached from: Move on a card, while Jira's search is timing out.
+await test("board: a move the tracker took shows in its new column, even if the next fetch fails", async () => {
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  store.set("cache", JSON.stringify({ at: 1000, issues: [focus] }));
+  writeFileSync(join(S, "search-fails"), "");
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  await settle();
+  eq("failed fetch keeps the cached card and its time", [v.issues.map((i) => [i.key, i.column]), v.updatedAt], [[["FOC-149", "todo"]], 1000]);
+  v.move({ ...focus, links: [] }, "doing", cx);
+  await settle();
+  rmSync(join(S, "search-fails"));
+  eq("moved", v.issues.map((i) => [i.key, i.column, i.status]), [["FOC-149", "doing", "In progress"]]);
+});
+
+// Reached from: Move on one of two cards with the same key in two Linear workspaces.
+await test("board: cards are told apart by login, not only by key", async () => {
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const twin = { ...eng12, account: "me" };
+  store.set("cache", JSON.stringify({ at: 1000, issues: [eng12, twin] }));
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  v.move({ ...eng12, links: [] }, "done", cx);
+  eq("only that card is moving", [v.isMoving(eng12), v.isMoving(twin)], [true, false]);
+  await settle();
+});
+
+// Reached from: the setup screen, after fixing kanban.json by deleting it.
+await test("board: a deleted kanban.json clears the old parse error", async () => {
+  const path = join(world.appHome, "kanban.json"), good = readFileSync(path, "utf8");
+  writeFileSync(path, "{ nope");
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  await settle();
+  eq("error shown", v.configError.startsWith("kanban.json:"), true);
+  rmSync(path);
+  v.refresh(cx);
+  await settle();
+  writeFileSync(path, good);
+  eq("cleared", v.configError, "");
 });
 
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);

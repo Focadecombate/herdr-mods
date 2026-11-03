@@ -150,9 +150,12 @@ await test("folder color: a swatch sets the folder's color, none clears it", asy
   eq("other folders untouched", world.shared["projects.folders"].folders[1], { id: "f2", name: "ev", path: null });
 
   v.setColor("f2", "ansi5");
-  const p = await open({ kind: "project", project: { id: "p", ids: ["p"], main: REPO, name: "demo", on: null, same: SAME } });
-  items(p).find((i) => i.id === "to-f2").action(cx);
-  eq("moving a project in keeps the color", world.shared["projects.folders"].folders[1], { id: "f2", name: "ev", path: null, color: "ansi5" });
+  const r = await open({ kind: "folder", folder: "f2" });
+  items(r).find((i) => i.id === "rename").action(cx);
+  r.input.set_value("everything");
+  r.input.submit(cx);
+  await settle();
+  eq("renaming keeps the color", world.shared["projects.folders"].folders[1], { id: "f2", name: "everything", path: null, color: "ansi5" });
 });
 
 await test("Set icon… copies the file and sets the entry; Reset icon forgets it", async () => {

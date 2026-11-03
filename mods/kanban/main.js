@@ -28,6 +28,9 @@ const configPath = () => `${appHome()}/kanban.json`;
 const CACHE = "cache";
 const HIDDEN = "hidden";
 
+// Two Linear workspaces can both have an ENG-12: a card is its login and key.
+const idOf = (card) => `${card.account}:${card.key}`;
+
 function readCache() {
   try { return JSON.parse(localStorage.getItem(CACHE) ?? "null"); } catch { return null; }
 }
@@ -71,7 +74,7 @@ export default class Kanban extends View {
 
   async readConfig() {
     const text = await readTextFile(configPath());
-    if (text === null) { this.config = null; return null; }
+    if (text === null) { this.config = null; this.configError = ""; return null; }
     try {
       const cfg = JSON.parse(text);
       this.configError = "";
@@ -97,7 +100,7 @@ export default class Kanban extends View {
           const r = await fetchIssues(cfg);
           this.issues = keepCached(r, this.issues);
           this.errors = r.errors;
-          this.updatedAt = Date.now();
+          if (r.failed.length < sourcesOf(cfg).length) this.updatedAt = Date.now();
           localStorage.setItem(CACHE, JSON.stringify({ at: this.updatedAt, issues: this.issues }));
         }
       } finally {
@@ -110,18 +113,25 @@ export default class Kanban extends View {
 
   move(card, column, cx) {
     this.menu = null;
-    this.moving.add(card.key);
+    this.moving.add(idOf(card));
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const cfg = await this.reading;
-        if (cfg) await moveIssue(card, column, cfg);
+        if (cfg) {
+          await moveIssue(card, column, cfg);
+          this.issues = this.issues.map((i) => (idOf(i) === idOf(card) ? { ...i, column, status: COLUMNS[column] } : i));
+        }
       } catch (e) {
         notify({ title: `Couldn't move ${card.key} to ${COLUMNS[column]}`, body: e?.message ?? String(e), level: "error" });
       }
-      this.moving.delete(card.key);
+      this.moving.delete(idOf(card));
       this.refresh(cx);
     });
+  }
+
+  isMoving(card) {
+    return this.moving.has(idOf(card));
   }
 
   // Cached cards show before kanban.json is read: Start work and Move wait for it.
@@ -160,7 +170,7 @@ export default class Kanban extends View {
   linkRow(card, link, i, t) {
     const pr = link.pr;
     const ci = pr && this.ciMark(pr, t);
-    return h_flex().id(`l-${card.key}-${i}`).h(22).px(6).gap(6).items_center().rounded(5).cursor_pointer().text_size(11.5)
+    return h_flex().id(`l-${idOf(card)}-${i}`).h(22).px(6).gap(6).items_center().rounded(5).cursor_pointer().text_size(11.5)
       .hover((el) => el.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); this.jump(link); })
       .child(svg(ICON("git-branch")).size(11).flex_none().text_color(t.dim))
@@ -176,7 +186,7 @@ export default class Kanban extends View {
     const others = Object.keys(COLUMNS).filter((c) => c !== card.column);
     return h_flex().gap(5).flex_wrap()
       .child(div().text_size(11).text_color(t.dim).child("Move to"))
-      .children(others.map((c) => this.button(`mv-${card.key}-${c}`, COLUMNS[c], t, (cx) => this.move(card, c, cx), { color })));
+      .children(others.map((c) => this.button(`mv-${idOf(card)}-${c}`, COLUMNS[c], t, (cx) => this.move(card, c, cx), { color })));
   }
 
   card(card, t, where) {
@@ -185,12 +195,12 @@ export default class Kanban extends View {
     const color = (folder?.color && t[folder.color]) || null;
     const name = project?.split("/").pop();
     const open = () => exec("xdg-open", [card.url]);
-    const moving = this.moving.has(card.key);
-    return v_flex().id(`c-${card.key}`).p(10).gap(6).rounded(8).bg(t.background).border(1).border_color(t.border)
+    const moving = this.isMoving(card);
+    return v_flex().id(`c-${idOf(card)}`).p(10).gap(6).rounded(8).bg(t.background).border(1).border_color(t.border)
       .when(Boolean(color), (el) => el.border_l(3).border_color(color))
       .when(moving, (el) => el.opacity(0.5))
       .child(h_flex().gap(6).items_center().text_size(11.5)
-        .child(div().id(`k-${card.key}`).flex_none().font_semibold().text_color(color || t.accent).cursor_pointer()
+        .child(div().id(`k-${idOf(card)}`).flex_none().font_semibold().text_color(color || t.accent).cursor_pointer()
           .on_click(open)
           .child(card.key))
         .child(div().flex_none().text_color(t.dim).child(labelOf(card.account)))
@@ -202,13 +212,13 @@ export default class Kanban extends View {
         .child(div().min_w(0).truncate().child(folder ? `${folder.name} › ${name}` : name))))
       .when(card.links.length > 0, (el) => el.child(v_flex().gap(1).children(card.links.map((l, i) => this.linkRow(card, l, i, t)))))
       .child(h_flex().gap(5).pt(2)
-        .child(this.button(`s-${card.key}`, "Start work", t, (cx) => this.start(card, cx), { solid: true, color }))
-        .child(this.button(`o-${card.key}`, "Open", t, open, { color }))
-        .child(this.button(`m-${card.key}`, moving ? "Moving…" : "Move", t, (cx) => {
-          this.menu = this.menu === card.key ? null : card.key;
+        .child(this.button(`s-${idOf(card)}`, "Start work", t, (cx) => this.start(card, cx), { solid: true, color }))
+        .child(this.button(`o-${idOf(card)}`, "Open", t, open, { color }))
+        .child(this.button(`m-${idOf(card)}`, moving ? "Moving…" : "Move", t, (cx) => {
+          this.menu = this.menu === idOf(card) ? null : idOf(card);
           cx.notify();
         }, { color })))
-      .when(this.menu === card.key && !moving, (el) => el.child(this.moveMenu(card, t, color)));
+      .when(this.menu === idOf(card) && !moving, (el) => el.child(this.moveMenu(card, t, color)));
   }
 
   column(id, cards, t, where) {
