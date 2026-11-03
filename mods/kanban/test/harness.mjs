@@ -408,7 +408,7 @@ await test("board: a move the tracker took shows in its new column, even if the 
   v.move({ ...focus, links: [] }, "doing", cx);
   await settle();
   rmSync(join(S, "search-fails"));
-  eq("moved", v.issues.map((i) => [i.key, i.column, i.status]), [["FOC-149", "doing", "In progress"]]);
+  eq("moved, with the status Jira was sent", v.issues.map((i) => [i.key, i.column, i.status]), [["FOC-149", "doing", "In Progress"]]);
 });
 
 // Reached from: Move on one of two cards with the same key in two Linear workspaces.
@@ -436,6 +436,28 @@ await test("board: a deleted kanban.json clears the old parse error", async () =
   await settle();
   writeFileSync(path, good);
   eq("cleared", v.configError, "");
+});
+
+// Reached from: Alt+I with a damaged "hidden" filter, and Start work with a bad prompt.
+await test("board: damaged state and config are reported, not swallowed", async () => {
+  store.set("hidden", "{ nope");
+  const v = new Kanban();
+  v.init({ overlay: "ov" }, cx);
+  await settle();
+  eq("opens with every source shown", v.hidden.size, 0);
+  store.delete("hidden");
+
+  const path = join(world.appHome, "kanban.json"), good = readFileSync(path, "utf8");
+  writeFileSync(path, JSON.stringify({ jira: CFG.jira, prompt: 5 }));
+  world.notes = []; world.opened = []; world.closed = [];
+  const w = new Kanban();
+  w.init({ overlay: "ov" }, cx);
+  const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
+  w.start({ ...focus, links: [] }, cx);
+  await settle();
+  writeFileSync(path, good);
+  eq("no dialog, board left open", [world.opened.length, world.closed.length], [0, 0]);
+  eq("told why", world.notes.map((n) => n.title), ["Couldn't start FOC-149"]);
 });
 
 console.log(`\n${failed ? `${failed} failed` : "all passed"} (scratch: ${S}${process.env.KEEP ? ", kept" : ", removed"})`);

@@ -31,8 +31,8 @@ const HIDDEN = "hidden";
 // Two Linear workspaces can both have an ENG-12: a card is its login and key.
 const idOf = (card) => `${card.account}:${card.key}`;
 
-function readCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE) ?? "null"); } catch { return null; }
+function readStored(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 
 function ago(ms) {
@@ -47,10 +47,10 @@ export default class Kanban extends View {
   init(_props, cx) {
     this.config = undefined;
     this.configError = "";
-    const cache = readCache();
+    const cache = readStored(CACHE, null);
     this.issues = cache?.issues ?? [];
     this.updatedAt = cache?.at ?? null;
-    this.hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN) ?? "[]"));
+    this.hidden = new Set(readStored(HIDDEN, []));
     this.errors = [];
     this.loading = false;
     this.menu = null;
@@ -103,6 +103,8 @@ export default class Kanban extends View {
           if (r.failed.length < sourcesOf(cfg).length) this.updatedAt = Date.now();
           localStorage.setItem(CACHE, JSON.stringify({ at: this.updatedAt, issues: this.issues }));
         }
+      } catch (e) {
+        this.errors = [`Kanban: ${e?.message ?? e}`];
       } finally {
         this.loading = false;
         cx.notify();
@@ -119,8 +121,8 @@ export default class Kanban extends View {
       try {
         const cfg = await this.reading;
         if (cfg) {
-          await moveIssue(card, column, cfg);
-          this.issues = this.issues.map((i) => (idOf(i) === idOf(card) ? { ...i, column, status: COLUMNS[column] } : i));
+          const status = await moveIssue(card, column, cfg);
+          this.issues = this.issues.map((i) => (idOf(i) === idOf(card) ? { ...i, column, status } : i));
         }
       } catch (e) {
         notify({ title: `Couldn't move ${card.key} to ${COLUMNS[column]}`, body: e?.message ?? String(e), level: "error" });
@@ -139,8 +141,12 @@ export default class Kanban extends View {
     cx.spawn(async () => {
       const cfg = await this.reading;
       if (!cfg) return;
-      this.close();
-      startWork(card, cfg);
+      try {
+        startWork(card, cfg);
+        this.close();
+      } catch (e) {
+        notify({ title: `Couldn't start ${card.key}`, body: e?.message ?? String(e), level: "error" });
+      }
     });
   }
 

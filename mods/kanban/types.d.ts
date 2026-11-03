@@ -199,7 +199,8 @@ export function fetchIssues(cfg: KanbanConfig): Promise<FetchResult>;
  *  (todo: unstarted, doing: started not /review/i, review: started /review/i, done: completed).
  *  Rejects with Error("No <Column label> state in team <team>") when the team has none, and
  *  with the tracker's message when the write fails. */
-export function moveIssue(issue: Issue, column: Column, cfg: KanbanConfig): Promise<void>;
+/** Resolves with the status name the issue was moved to. */
+export function moveIssue(issue: Issue, column: Column, cfg: KanbanConfig): Promise<string>;
 
 /** Opens agent-worktree's dialog: props { text: branchFor, prompt: promptFor(issue, cfg.prompt), folder? }.
  *  folder is projectFor(issue); when null it is left out and the dialog uses the focused

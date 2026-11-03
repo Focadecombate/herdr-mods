@@ -62,7 +62,7 @@ export async function moveIssue(issue, column, cfg) {
   if (issue.tracker === "jira") {
     const status = cfg.jira?.statuses?.[column] ?? DEFAULT_STATUSES[column];
     await run("acli", ["jira", "workitem", "transition", "--key", issue.key, "--status", status, "--yes"]);
-    return;
+    return status;
   }
   const login = cfg.linear?.[issue.account];
   if (!login) throw new Error(`No Linear login "${issue.account}" in kanban.json`);
@@ -70,6 +70,7 @@ export async function moveIssue(issue, column, cfg) {
   const data = JSON.parse(await linear(login, { query: MOVE, variables: { id: issue.id, stateId: state.id } }));
   if (data.errors?.length) throw new Error(data.errors[0].message);
   if (!data.data?.issueUpdate?.success) throw new Error(`Linear did not move ${issue.key}`);
+  return state.name;
 }
 
 export function startWork(issue, cfg) {
