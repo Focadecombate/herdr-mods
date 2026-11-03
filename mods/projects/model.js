@@ -7,6 +7,20 @@ import { RANK, inside, key, place, worst } from "./util.js";
 // A worktree whose PR is merged or closed: its work is done, so it can be cleaned up.
 export const done = (r) => Boolean(!r.main && r.pr && (r.pr.state === "MERGED" || r.pr.state === "CLOSED"));
 
+// Worth a /code-review: a worktree with changes or an open or draft PR, and no agent busy in it.
+// Herdr turns "done" into "idle" once the user looks, so only working and blocked hold it back.
+export const reviewable = (p, r) => !p.other && !r.main && !done(r)
+  && Boolean(r.ins || r.del || r.ahead || r.pr?.state === "OPEN" || r.pr?.state === "DRAFT")
+  && !r.agents.some((a) => a.status === "working" || a.status === "blocked");
+
+// Review starts an agent, so a double click must not start two: true once per path per 5 s.
+const reviewed = new Map();
+export function firstReview(path, now = Date.now()) {
+  if (now - (reviewed.get(path) ?? -Infinity) < 5000) return false;
+  reviewed.set(path, now);
+  return true;
+}
+
 // Projects, each checkout with its spaces' agents and its PR; spaces outside every
 // project go under "Other". `trees` and `prs` are what data.js scanned.
 export function buildModel(trees, prs) {

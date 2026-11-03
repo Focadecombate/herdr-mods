@@ -133,7 +133,7 @@ export default class Projects extends View {
   render() {
     const t = theme();
     const projects = this.model();
-    const cleanup = cleanable(projects.flatMap((p) => p.rows));
+    const cleanup = cleanable(projects);
     this.shown = new Set();
     if (narrow()) return rail(projects, t);
     return v_flex().id("projects").size_full().bg(t.chrome).text_size(12.5).px(6).pb(6).gap(8).overflow_y_scroll()
