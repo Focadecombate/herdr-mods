@@ -25,14 +25,13 @@ const EXAMPLE = `{
 }`;
 
 const configPath = () => `${appHome()}/kanban.json`;
-const CACHE = "cache"; // localStorage: { at: ms, issues: Issue[] }
-const HIDDEN = "hidden"; // localStorage: the accounts switched off in the filter
+const CACHE = "cache";
+const HIDDEN = "hidden";
 
 function readCache() {
   try { return JSON.parse(localStorage.getItem(CACHE) ?? "null"); } catch { return null; }
 }
 
-// "just now", "5m ago", "3h ago", "2d ago".
 function ago(ms) {
   const m = Math.floor((Date.now() - ms) / 60000);
   if (m < 1) return "just now";
@@ -43,7 +42,7 @@ function ago(ms) {
 
 export default class Kanban extends View {
   init(_props, cx) {
-    this.config = undefined; // undefined: reading, null: no file, else the parsed KanbanConfig
+    this.config = undefined;
     this.configError = "";
     const cache = readCache();
     this.issues = cache?.issues ?? [];
@@ -51,8 +50,8 @@ export default class Kanban extends View {
     this.hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN) ?? "[]"));
     this.errors = [];
     this.loading = false;
-    this.menu = null;        // the key of the card whose Move menu is open
-    this.moving = new Set(); // keys of cards being moved
+    this.menu = null;
+    this.moving = new Set();
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.every(POLL, (cx) => this.refresh(cx));
@@ -70,7 +69,6 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  // kanban.json with folders turned into projects, read again each time so edits show.
   async readConfig() {
     const text = await readTextFile(configPath());
     if (text === null) { this.config = null; return null; }
@@ -92,7 +90,7 @@ export default class Kanban extends View {
     cx.spawn(async (cx) => {
       try {
         const cfg = await this.readConfig();
-        cx.notify(); // cached cards get their folders and colors now, not after the fetch
+        cx.notify();
         if (cfg) {
           const r = await fetchIssues(cfg);
           this.issues = keepCached(r, this.issues);
@@ -109,7 +107,7 @@ export default class Kanban extends View {
 
   move(card, column, cx) {
     this.menu = null;
-    if (!this.config) return; // still reading kanban.json: nothing says how to write yet
+    if (!this.config) return;
     this.moving.add(card.key);
     cx.notify();
     cx.spawn(async (cx) => {
@@ -128,7 +126,6 @@ export default class Kanban extends View {
     startWork(card, this.config);
   }
 
-  // A linked worktree: its space if one is open, else a new space on it.
   jump(link) {
     const row = (shared("projects.index") ?? []).find((r) => r.path === link.path && (r.machine ?? null) === (link.machine ?? null));
     if (row?.space) run("space.select", { id: row.space });
@@ -136,9 +133,6 @@ export default class Kanban extends View {
     this.close();
   }
 
-  // --- pieces ---------------------------------------------------------------
-
-  // color: the card's folder color; buttons and their text take it, else the theme's.
   button(id, label, t, onClick, { solid = false, color = null } = {}) {
     return h_flex().id(id).flex_none().h(24).px(9).rounded(6).items_center().cursor_pointer().text_size(11.5)
       .when(solid, (el) => el.bg(color ?? t.accent).text_color(t.background))
@@ -177,7 +171,6 @@ export default class Kanban extends View {
       .children(others.map((c) => this.button(`mv-${card.key}-${c}`, COLUMNS[c], t, (cx) => this.move(card, c, cx), { color })));
   }
 
-  // where: { home, folders } read once per render.
   card(card, t, where) {
     const project = projectFor(card, this.config, where.home);
     const folder = project && folderFor(project, where.folders);
@@ -220,7 +213,6 @@ export default class Kanban extends View {
         .children(cards.map((c) => this.card(c, t, where))));
   }
 
-  // One chip per source; a click shows or hides its cards. Hidden ones are dimmed.
   sourceChips(t) {
     return h_flex().flex_none().gap(6).items_center()
       .children(sourcesOf(this.config).map(({ account, label }) => {

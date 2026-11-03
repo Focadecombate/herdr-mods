@@ -24,8 +24,7 @@ const write = (s) => setShared(FOLDERS, s);
 const newId = () => `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const tilde = (p) => (p.startsWith(home()) ? `~${p.slice(home().length)}` : p);
 const untilde = (p) => (p.startsWith("~") ? home() + p.slice(1) : p).replace(/\/+$/, "");
-// A folder's color choices: theme color names, so they follow the theme.
-const COLORS = ["ansi1", "ansi3", "ansi2", "ansi6", "ansi4", "ansi5"]; // red, yellow, green, cyan, blue, magenta
+const COLORS = ["ansi1", "ansi3", "ansi2", "ansi6", "ansi4", "ansi5"];
 const ICONS = "projects.icons.v2"; // the sidebar's: { [same]: path under ~/.config/herdr-app, "" = none }
 
 // A repo's identity as the sidebar has it (`same`): origin as owner/repo, lowercase, else its
@@ -215,7 +214,6 @@ export default class ProjectsMenu extends View {
     return [];
   }
 
-  // A folder's color: a theme color name, or null for none (the accent).
   setColor(folderId, color) {
     const n = read();
     n.folders = n.folders.map((x) => {
@@ -227,7 +225,6 @@ export default class ProjectsMenu extends View {
     this.close();
   }
 
-  // One row of swatches: none, then each color; the folder's own is ringed.
   colorRow(f) {
     const t = theme();
     const swatch = (color) => div().id(`color-${color ?? "none"}`).size(18).flex_none().rounded(9).cursor_pointer()

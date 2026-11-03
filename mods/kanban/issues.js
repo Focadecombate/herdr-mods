@@ -4,7 +4,6 @@
 
 export const COLUMNS = { todo: "To do", doing: "In progress", review: "In review", done: "Done" };
 
-// Assigned to me, open or finished in the last two weeks; canceled ones are dropped later.
 export const LINEAR_QUERY = `query {
   viewer {
     assignedIssues(first: 100, orderBy: updatedAt, filter: { or: [
@@ -66,7 +65,6 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export function linkWork(issues, index) {
   return issues.map((issue) => {
-    // The key anywhere in a branch, not glued to letters before it or digits after it.
     const namesKey = new RegExp(`(^|[^a-z0-9])${escape(issue.key)}(?![0-9])`, "i");
     return {
       ...issue,
@@ -79,7 +77,6 @@ export function linkWork(issues, index) {
 
 const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
 
-// The folder a known project is in, by the rule in mods/projects/folders.js folderOf.
 function folderOf(folders, id, project) {
   if (id in folders.of) return folders.folders.find((f) => f.id === folders.of[id]) ?? null;
   let best = null;
@@ -115,7 +112,6 @@ function matches(entry, issue) {
 }
 
 export function projectFor(issue, cfg, home) {
-  // cfg is undefined while kanban.json is being read: cached cards draw before it.
   const found = Object.entries(cfg?.projects ?? {}).find(([, entry]) => matches(entry, issue));
   return found ? expand(found[0], home) : null;
 }

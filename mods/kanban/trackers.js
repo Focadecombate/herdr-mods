@@ -17,7 +17,6 @@ async function run(command, args) {
   return r.stdout ?? "";
 }
 
-// One GraphQL request with a Linear login; the raw response body.
 function linear(login, body) {
   return run("curl", [
     "-sS", "--max-time", "25", "-H", `@${expand(login.headerFile, home())}`, "-H", "Content-Type: application/json",
@@ -45,7 +44,6 @@ export async function fetchIssues(cfg) {
   return { issues, errors, failed };
 }
 
-// The team's state for a column: its type, review told apart by name, lowest position first.
 function linearState(issue, column) {
   const fits = {
     todo: (s) => s.type === "unstarted",
