@@ -93,6 +93,8 @@ never removes a project or folder.
 - `git`, and `gh` signed in for PR and CI badges.
 - The [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) mod as `mods/reviewer`:
   `layouts/orca.json` shows it in place of the Changes panel.
+- The `activity` mod from [herdr-editor-layout](https://github.com/yama-lei/herdr-editor-layout):
+  `layouts/orca.json` shows its Explorer (right-click to rename, delete to Trash, reveal) in place of the Files panel.
 - Agents on PATH in a login shell (`zsh -lc`): the dialog finds agents there,
   because Herdr's own `installed` check reports none on this setup.
 - Shells that don't attach tmux inside Herdr: in `.zshrc`, skip tmux autostart

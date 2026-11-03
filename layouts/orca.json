@@ -119,7 +119,10 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "files"
+                        "mod": "activity",
+                        "props": {
+                          "view": "files"
+                        }
                       }
                     },
                     {
