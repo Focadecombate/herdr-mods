@@ -19,15 +19,16 @@ const { default: Nvim } = await import("../main.js");
 
 const TAB = "tab1";
 function reset() {
-  Object.assign(fake, { terminals: [], calls: [], delay: 0, fail: false, next: 20 });
+  Object.assign(fake, { terminals: [], calls: [], delay: 0, fail: false, next: 20, execReply: null, labelReply: null });
   Object.assign(world, { runs: [], closed: [], notes: [], panes: [], errors: [] });
   world.focused = { space: "s1", tab: TAB, pane: "p1", terminal: "t1", shown: null, agent: null, cwd: "/work/repo" };
 }
 // One Alt+E opens the popup, which toggles and closes itself.
-async function press(n = 1) {
+async function press(n = 1, between) {
   for (let i = 0; i < n; i++) {
     world.props = { overlay: `ov${i}` };
     new Nvim().init(world.props, cx);
+    between?.();
   }
   await settle();
   assert.deepEqual(world.errors, []);
@@ -36,10 +37,11 @@ const starts = () => fake.calls.filter((c) => c[0] === "exec");
 let passed = 0;
 const test = async (name, f) => { reset(); await f(); passed++; console.log(`ok  ${name}`); };
 
-await test("no nvim for the tab: starts one right of the focused pane in its folder, labeled", async () => {
+await test("no nvim for the tab: splits the focused pane to the right with nvim, labeled", async () => {
   await press();
   assert.equal(starts().length, 1);
-  assert.deepEqual(JSON.parse(starts()[0][4]), { argv: ["nvim", "."], folder: "/work/repo", place: "right" });
+  assert.equal(starts()[0][3], "pane.split");
+  assert.deepEqual(JSON.parse(starts()[0][4]), { direction: "right", pane: "p1", argv: ["nvim", "."] });
   assert.equal(fake.terminals[0].labels["herdr-mods.nvim"], TAB);
   assert.deepEqual(world.closed, ["ov0"]);
 });
@@ -76,6 +78,51 @@ await test("another tab's nvim is not this tab's", async () => {
   await press();
   assert.equal(starts().length, 2);
   assert.deepEqual(world.runs, []);
+});
+
+await test("a focused pane with no pane id does nothing", async () => {
+  world.focused = { ...world.focused, pane: null };
+  await press();
+  assert.equal(starts().length, 0);
+});
+
+await test("focused() is read when the popup opens, not after the spawn", async () => {
+  await press(1, () => { world.focused = { ...world.focused, tab: "other", pane: "p9" }; });
+  assert.equal(JSON.parse(starts()[0][4]).pane, "p1");
+  assert.equal(fake.terminals[0].labels["herdr-mods.nvim"], TAB);
+});
+
+await test("a failing split notifies with its stderr, else stdout", async () => {
+  fake.execReply = { code: 1, stdout: "", stderr: "no such pane\n" };
+  await press();
+  assert.equal(world.notes[0].title, "Neovim: no such pane");
+  fake.execReply = { code: 1, stdout: '{"error":"gone"}', stderr: "" };
+  await press();
+  assert.equal(world.notes[1].title, 'Neovim: {"error":"gone"}');
+  assert.equal(fake.terminals.length, 0);
+});
+
+await test("a failed label kills the new terminal so no unlabeled nvim is left", async () => {
+  fake.labelReply = { code: 1, stdout: "", stderr: "label failed" };
+  await press();
+  assert.equal(world.notes[0].title, "Neovim: label failed");
+  assert.equal(fake.terminals.length, 0);
+  assert.ok(fake.calls.some((c) => c[0] === "hc" && c[1] === "kill" && c[2] === "t20"));
+});
+
+await test("a start that never finishes stops blocking after 5 s", async () => {
+  fake.delay = 30;
+  const now = Date.now;
+  let t = now();
+  Date.now = () => t;
+  try {
+    world.props = { overlay: "a" };
+    new Nvim().init(world.props, cx);
+    await new Promise((r) => setTimeout(r, 10));
+    t += 6000;
+    await press();
+  } finally { Date.now = now; }
+  assert.equal(starts().length, 2);
 });
 
 await test("a mod pane (no terminal or folder) does nothing", async () => {
