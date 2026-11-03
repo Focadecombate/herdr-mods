@@ -139,6 +139,17 @@ await test("Clean up: teardown per worktree; failures stay listed, then Remove a
   eq("removed anyway", [existsSync(bad.path), branchExists("fail-one"), world.closed], [false, false, ["ov"]]);
 });
 
+await test("folder color: a swatch sets the folder's color, none clears it", async () => {
+  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "const", path: null }, { id: "f2", name: "ev", path: null }], of: {} };
+  const v = await open({ kind: "folder", folder: "f1" });
+  v.setColor("f1", "ansi4");
+  eq("set", world.shared["projects.folders"].folders.map((f) => f.color ?? null), ["ansi4", null]);
+  eq("closed", world.closed, ["ov"]);
+  v.setColor("f1", null);
+  eq("cleared", "color" in world.shared["projects.folders"].folders[0], false);
+  eq("other folders untouched", world.shared["projects.folders"].folders[1], { id: "f2", name: "ev", path: null });
+});
+
 await test("Set icon… copies the file and sets the entry; Reset icon forgets it", async () => {
   const png = join(S, "logo.PNG");
   writeFileSync(png, "png");

@@ -1,6 +1,7 @@
 // Folders over projects: an optional level for grouping, e.g. every project of one company.
 // Kept in shared state (persisted, seen by every mod) as
-//   { folders: [{ id, name, path }], of: { [projectId]: folderId | null } }
+//   { folders: [{ id, name, path, color? }], of: { [projectId]: folderId | null } }
+// `color` is a theme color name (ansi1..ansi6), so it follows the theme; none: the accent.
 // A folder with a `path` collects every project whose main checkout is under it, on this
 // computer; `of` places a project by hand (null: in no folder), and wins over a path.
 // The projects-menu mod writes the same shape; keep the two in step.

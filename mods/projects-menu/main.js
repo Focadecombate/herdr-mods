@@ -24,6 +24,8 @@ const write = (s) => setShared(FOLDERS, s);
 const newId = () => `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const tilde = (p) => (p.startsWith(home()) ? `~${p.slice(home().length)}` : p);
 const untilde = (p) => (p.startsWith("~") ? home() + p.slice(1) : p).replace(/\/+$/, "");
+// A folder's color choices: theme color names, so they follow the theme.
+const COLORS = ["ansi1", "ansi3", "ansi2", "ansi6", "ansi4", "ansi5"]; // red, yellow, green, cyan, blue, magenta
 const ICONS = "projects.icons.v2"; // the sidebar's: { [same]: path under ~/.config/herdr-app, "" = none }
 
 // A repo's identity as the sidebar has it (`same`): origin as owner/repo, lowercase, else its
@@ -147,6 +149,7 @@ export default class ProjectsMenu extends View {
         this.item("rename", "Rename…", (cx) => this.ask(cx, "Folder name", f.name, (name) => {
           const n = read(); n.folders = n.folders.map((x) => (x.id === f.id ? { ...x, name } : x)); write(n);
         }), { icon: "square-pen" }),
+        this.colorRow(f),
         f.path
           ? this.item("unpath", `Stop collecting ${tilde(f.path)}`, () => {
             const n = read(); n.folders = n.folders.map((x) => (x.id === f.id ? { ...x, path: null } : x)); write(n); this.close();
@@ -215,6 +218,34 @@ export default class ProjectsMenu extends View {
   // Setup & teardown…: makes the repo's folder and both scripts from a template when missing,
   // then opens them in the user's editor ($EDITOR from the login shell, else nano) in a new
   // space on this computer.
+  // A folder's color: a theme color name, or null for none (the accent).
+  setColor(folderId, color) {
+    const n = read();
+    n.folders = n.folders.map((x) => {
+      if (x.id !== folderId) return x;
+      const { color: _old, ...rest } = x;
+      return color ? { ...rest, color } : rest;
+    });
+    write(n);
+    this.close();
+  }
+
+  // One row of swatches: none, then each color; the folder's own is ringed.
+  colorRow(f) {
+    const t = theme();
+    const swatch = (color) => div().id(`color-${color ?? "none"}`).size(18).flex_none().rounded(9).cursor_pointer()
+      .border(2).border_color((f.color ?? null) === color ? t.foreground : t.popover)
+      .when(Boolean(color), (el) => el.bg(t[color]))
+      .when(!color, (el) => el.bg(t.raised).child(svg(ICON("minus")).size(10).m(2).text_color(t.dim)))
+      .hover((el) => el.opacity(0.8))
+      .on_click(() => this.setColor(f.id, color));
+    return h_flex().id("colors").h(28).px(8).gap(6).items_center().flex_none()
+      .child(div().w(13).flex_none())
+      .child(div().flex_none().mr(2).text_color(t.muted).child("Color"))
+      .child(swatch(null))
+      .children(COLORS.map(swatch));
+  }
+
   editScripts(proj, cx) {
     const dir = repoDir(proj.same);
     cx.spawn(async () => {
