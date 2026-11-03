@@ -126,7 +126,7 @@ async function test(name, f) {
 }
 const pick = (issues) => issues.map((i) => [i.key, i.column, i.status]);
 
-// Reached from: the board's columns (Alt+K), every refresh.
+// Reached from: the board's columns (Alt+I), every refresh.
 await test("parseJira: keys, columns by status category, review by name, browse URLs", async () => {
   const issues = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
   eq("columns, canceled dropped", pick(issues), [
@@ -139,7 +139,7 @@ await test("parseJira: keys, columns by status category, review by name, browse 
   eq("empty", parseJira("[]", "acme.atlassian.net"), []);
 });
 
-// Reached from: the board's columns (Alt+K), every refresh.
+// Reached from: the board's columns (Alt+I), every refresh.
 await test("parseLinear: state types to columns, review by name, canceled dropped, errors thrown", async () => {
   const issues = parseLinear(JSON.stringify(LINEAR), "ev");
   eq("columns", pick(issues), [["ENG-12", "review", "In Review"], ["ENG-13", "todo", "Backlog"]]);
@@ -206,7 +206,7 @@ await test("moveIssue Linear: picks the team's state, sends it with the key file
   eq("no review state", err, "No In review state in team OPS");
 });
 
-// Reached from: opening the board (Alt+K) and its refresh.
+// Reached from: opening the board (Alt+I) and its refresh.
 await test("fetchIssues: one tracker failing leaves the other on the board", async () => {
   let r = await fetchIssues(CFG);
   eq("every login", r.issues.map((i) => [i.key, i.account]).sort(), [

@@ -3,7 +3,7 @@
 //
 // mods/kanban/issues.js   pure: parse tracker output, columns, links to worktrees, names
 // mods/kanban/trackers.js talks to the trackers and the app: fetch, move, start work
-// mods/kanban/main.js     the Alt+K overlay (not specified here beyond the brief)
+// mods/kanban/main.js     the Alt+I dialog
 
 export type Column = "todo" | "doing" | "review" | "done";
 export type Tracker = "jira" | "linear";

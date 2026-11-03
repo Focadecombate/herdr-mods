@@ -1,5 +1,5 @@
 // Kanban: the issues assigned to me in Jira and Linear, in four columns (To do, In progress,
-// In review, Done), as a dialog on Alt+K (`mod.open:kanban`). Which tracker a project uses
+// In review, Done), as a dialog on Alt+I (`mod.open:kanban`). Which tracker a project uses
 // comes from <appHome>/kanban.json (shape in types.d.ts); issues.js parses and joins,
 // trackers.js talks to acli, curl and the app. A card starts a worktree for the issue, opens
 // it in the browser, moves it to another column (written back to the tracker), and lists
