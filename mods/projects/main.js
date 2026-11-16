@@ -48,6 +48,8 @@ export default class Projects extends View {
     this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
     // Lead agents seen so far, so a lead stays listed after its workers are removed.
     this.leads = new Set(JSON.parse(localStorage.getItem("leads") ?? "[]"));
+    this.orch = []; // the Orchestrators section, computed in refresh() rather than on each render
+    this.pinned = new Set(); // the leads' spaces, kept out of Other
     this.shown = new Set(); // tree keys of the projects drawn expanded, from the last render
     this.iconing = new Set();
     cx.timer.every(10000, (cx) => this.refresh(cx));
@@ -92,6 +94,7 @@ export default class Projects extends View {
         this.repos = repos;
         this.trees = trees;
         this.open = open;
+        this.scanOrchestrators();
         if (withPRs || fresh) this.refreshPRs(cx);
         cx.spawn(async (cx) => { if (await findIcons(this.trees, this.iconing)) cx.notify(); });
       } finally { this.busy = false; }
@@ -106,8 +109,15 @@ export default class Projects extends View {
     });
   }
 
-  model(pinned) {
-    return buildModel(this.trees, this.prs, pinned);
+  scanOrchestrators() {
+    const { list, seen } = orchestrators(terminals(), agents(), spaces(), this.leads);
+    if ([...seen].join() !== [...this.leads].join()) { this.leads = seen; localStorage.setItem("leads", JSON.stringify([...seen])); }
+    this.orch = list;
+    this.pinned = new Set(list.map((o) => o.space).filter(Boolean));
+  }
+
+  model() {
+    return buildModel(this.trees, this.prs, this.pinned);
   }
 
   fold(id, cx) {
@@ -134,9 +144,7 @@ export default class Projects extends View {
 
   render() {
     const t = theme();
-    const orch = orchestrators(terminals(), agents(), spaces(), this.leads);
-    if ([...orch.seen].join() !== [...this.leads].join()) { this.leads = orch.seen; localStorage.setItem("leads", JSON.stringify([...orch.seen])); }
-    const projects = this.model(new Set(orch.list.map((o) => o.space).filter(Boolean)));
+    const projects = this.model();
     const cleanup = cleanable(projects);
     this.shown = new Set();
     if (narrow()) return rail(projects, t);
@@ -156,7 +164,7 @@ export default class Projects extends View {
         .child(div().id("overview").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click(() => openOverlay({ mod: "overview", kind: "dialog", width: 0.8, height: 0.8 }))
           .child(svg("mods/overview/activity.svg").size(13))))
-      .when(orch.list.length > 0, (el) => el.child(orchestratorSection(this, orch.list, t)))
+      .when(this.orch.length > 0, (el) => el.child(orchestratorSection(this, this.orch, t)))
       .children(grouped(this, projects, t))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }
