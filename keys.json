@@ -6,7 +6,8 @@
     "alt-o": "mod.open:overview",
     "alt-i": "mod.open:kanban",
     "alt-e": "mod.open:nvim",
-    "alt-shift-p": "mod.open:prompts"
+    "alt-shift-p": "mod.open:prompts",
+    "ctrl-shift-g": "mod.open:agent-flow"
   },
   "terminal": {
     "shift-enter": "send:\u001b\r"

@@ -15,12 +15,13 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `prompts` | **Alt+Shift+P**: a palette of saved prompts. Enter sends the picked one to the agent that was focused (never to a blocked one). Prompts live in `prompts.json`, below. |
 | `overview` | **Alt+O**, or the pulse button in the Projects header: each machine's CPU, memory, load, disk and top processes, agents that need you, are working or are done, and open PRs. |
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
+| `agent-flow` | **Ctrl+Shift+G**: [herdr-agent-flow](https://github.com/MarcozVD/herdr-agent-flow) (MIT), a live diagram of the focused space's lead, its workers and their subagents, with model, context and the messages between them; Diagram, Map and Timeline views. Changed here: the scanner reads every Claude config dir (`~/.claude`, `~/.claude-<account>`), so workers on another account show their model and subagents. |
 | `reviewer` | [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) (MIT), the Changes panel in `layouts/orca.json`: a pull-request style review of the diff, comments sent to the agent. Changed here: "vs main" diffs against `origin/main`, and a **Fetch** button runs `git fetch origin`. |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
 Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-automations)
 panel beside Files and Changes (**Alt+A** or the clock in the Projects header; install that
-mod from its repo). `keys.json` binds Alt+N to the dialog, Alt+I to the kanban board, Alt+E to Neovim, Alt+Shift+P to the prompts palette, and Shift+Enter in terminals to
+mod from its repo). `keys.json` binds Alt+N to the dialog, Alt+I to the kanban board, Alt+E to Neovim, Alt+Shift+P to the prompts palette, Ctrl+Shift+G to Agent Flow, and Shift+Enter in terminals to
 Esc+Enter, which Claude Code reads as a line break (through tmux too).
 
 ## Prompts
