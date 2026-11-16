@@ -13,12 +13,12 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Alerts } from "./alerts.js";
-import { spaces, agents, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
+import { spaces, agents, terminals, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 import { readFolders, FOLDERS } from "./folders.js";
 import { scan, scanPRs, importProjects, findIcons, repoOf } from "./data.js";
-import { buildModel, publish } from "./model.js";
-import { menu, rail, grouped, cleanable } from "./view.js";
+import { buildModel, publish, orchestrators } from "./model.js";
+import { menu, rail, grouped, cleanable, orchestratorSection } from "./view.js";
 import { ICON, inside, key, place } from "./util.js";
 
 function find(node, id) {
@@ -46,6 +46,8 @@ export default class Projects extends View {
     this.trees = {}; // key(on, main) -> tree (data.js scan)
     this.prs = {};   // key(on, main) -> branch -> PR
     this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
+    // Lead agents seen so far, so a lead stays listed after its workers are removed.
+    this.leads = new Set(JSON.parse(localStorage.getItem("leads") ?? "[]"));
     this.shown = new Set(); // tree keys of the projects drawn expanded, from the last render
     this.iconing = new Set();
     cx.timer.every(10000, (cx) => this.refresh(cx));
@@ -104,8 +106,8 @@ export default class Projects extends View {
     });
   }
 
-  model() {
-    return buildModel(this.trees, this.prs);
+  model(pinned) {
+    return buildModel(this.trees, this.prs, pinned);
   }
 
   fold(id, cx) {
@@ -132,7 +134,9 @@ export default class Projects extends View {
 
   render() {
     const t = theme();
-    const projects = this.model();
+    const orch = orchestrators(terminals(), agents(), spaces(), this.leads);
+    if ([...orch.seen].join() !== [...this.leads].join()) { this.leads = orch.seen; localStorage.setItem("leads", JSON.stringify([...orch.seen])); }
+    const projects = this.model(new Set(orch.list.map((o) => o.space).filter(Boolean)));
     const cleanup = cleanable(projects);
     this.shown = new Set();
     if (narrow()) return rail(projects, t);
@@ -152,6 +156,7 @@ export default class Projects extends View {
         .child(div().id("overview").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click(() => openOverlay({ mod: "overview", kind: "dialog", width: 0.8, height: 0.8 }))
           .child(svg("mods/overview/activity.svg").size(13))))
+      .when(orch.list.length > 0, (el) => el.child(orchestratorSection(this, orch.list, t)))
       .children(grouped(this, projects, t))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }

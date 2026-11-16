@@ -305,6 +305,49 @@ export function rail(projects, t) {
           .child(statusIcon(r.status, t, svg(ICON("git-branch")).size(13).text_color(r.active ? t.foreground : t.dim)))))));
 }
 
+// A worker under its lead: a click focuses it, or peeks at it when it has no pane.
+function workerRow(c, t) {
+  const note = { blocked: ["needs you", t.blocked], done: ["done", t.done] }[c.status];
+  return h_flex().id(`o-${c.address}`).h(24).pl(36).pr(8).gap(7).items_center().rounded(6).cursor_pointer()
+    .hover((el) => el.bg(t.hover))
+    .on_click(() => c.tab ? run("agent.focus", { terminal: c.address }) : run("terminal.peek", { terminal: c.address }))
+    .child(statusIcon(c.status, t, svg(ICON("terminal")).size(12).flex_none().text_color(t.dim)))
+    .child(div().flex_none().text_color(t.foreground).child(c.name))
+    .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(c.title === c.name ? "" : c.title))
+    .when(Boolean(note), (el) => el.child(div().flex_none().text_size(10.5).text_color(note[1]).child(note[0])));
+}
+
+// Pinned above the projects: every lead agent (one that started workers with `hc run`) and
+// its workers. A click focuses the lead; Flow opens the agent-flow diagram on it.
+export function orchestratorSection(v, list, t) {
+  const folded = v.folded.orchestrators;
+  const needs = list.reduce((n, o) => n + [o.own, ...o.children.map((c) => c.status)].filter((s) => s === "blocked").length, 0);
+  return v_flex().gap(1)
+    .child(h_flex().id("orchestrators").h(30).px(6).gap(8).items_center().rounded(7).cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .on_click((_e, cx) => v.fold("orchestrators", cx))
+      .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
+      .child(svg(ICON("layers")).size(15).flex_none().text_color(t.accent))
+      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child("Orchestrators"))
+      .when(needs > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.background).child(String(needs))))
+      .when(!needs, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(list.length)))))
+    .when(!folded, (el) => el.children(list.map((o) => v_flex()
+      .child(h_flex().id(`lead-${o.address}`).py(4).pl(14).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+        .hover((el) => el.bg(t.hover))
+        .on_click(() => run("agent.focus", { terminal: o.address }))
+        .child(statusIcon(o.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(t.muted)))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().truncate().text_color(t.foreground).child(o.name))
+          .when(Boolean(o.title && o.title !== o.name), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(o.title))))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(String(o.children.length)))
+        .child(h_flex().id(`flow-${o.address}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
+          .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: o.address }); run("mod.open", { name: "agent-flow" }); })
+          .child(svg("mods/agent-flow/flow.svg").size(10))
+          .child("Flow")))
+      .children(o.children.map((c) => workerRow(c, t))))));
+}
+
 // Folders first (by name), each with its projects; then projects in no folder.
 export function grouped(v, projects, t) {
   const state = readFolders();

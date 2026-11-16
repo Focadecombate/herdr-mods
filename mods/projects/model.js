@@ -22,8 +22,9 @@ export function firstReview(path, now = Date.now()) {
 }
 
 // Projects, each checkout with its spaces' agents and its PR; spaces outside every
-// project go under "Other". `trees` and `prs` are what data.js scanned.
-export function buildModel(trees, prs) {
+// project go under "Other", except `pinned` ones (the Orchestrators section shows them).
+// `trees` and `prs` are what data.js scanned.
+export function buildModel(trees, prs, pinned = new Set()) {
   const all = spaces();
   const ags = agents();
   const used = new Set();
@@ -79,13 +80,45 @@ export function buildModel(trees, prs) {
     if (remoteOnly(p)) p.on = p.machines[0];
   }
   const projects = joined;
-  const other = all.filter((s) => !used.has(s.id)).map((s) => {
+  const other = all.filter((s) => !used.has(s.id) && !pinned.has(s.id)).map((s) => {
     const rowAgents = ags.filter((a) => a.space === s.id);
     return { path: place(s) ?? "", branch: s.name, space: s, active: s.active, agents: rowAgents, status: worst(rowAgents.map((a) => a.status)), pr: null };
   });
   if (other.length) projects.push({ id: "other", on: null, main: "", name: "Other", rows: other, other: true });
   const rank = (p) => Math.min(...p.rows.map((r) => RANK[r.status] ?? 4), 4);
   return projects.sort((a, b) => (a.other - b.other) || rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+// Leads for the Orchestrators section: live agents that started workers with `hc run`
+// (`terminals()` records the starter as `parent`) or adopted them with a `lead` label,
+// each with its live workers. A lead stays
+// while it lives, after its workers are removed: `seen` is the set of leads so far, and the
+// returned `seen` keeps the ones still live. A worker that starts its own workers stays
+// under its lead. Named after the lead's space.
+export function orchestrators(terms, ags, sps, seen) {
+  const live = terms.filter((k) => k.state === "live");
+  const alive = new Set(live.map((k) => k.address));
+  const byAgent = new Map(ags.map((a) => [a.address, a]));
+  const statusOf = (k) => byAgent.get(k.address)?.status ?? k.status ?? null;
+  // Its lead: the terminal that started it, else one it was adopted by (`hc label <t> lead=<lead>`).
+  const leadOf = (k) => (k.parent && alive.has(k.parent) ? k.parent : k.labels?.lead && alive.has(k.labels.lead) ? k.labels.lead : null);
+  const kids = (address) => live.filter((k) => leadOf(k) === address);
+  const leads = live.filter((k) => !leadOf(k) && (seen.has(k.address) || kids(k.address).length));
+  const list = leads.map((k) => {
+    const a = byAgent.get(k.address);
+    const space = a?.space ?? k.labels?.["herdr.space"] ?? null;
+    const children = kids(k.address).map((c) => ({
+      address: c.address, name: c.name ?? byAgent.get(c.address)?.title ?? c.address, status: statusOf(c),
+      title: byAgent.get(c.address)?.title ?? c.title ?? "", tab: byAgent.get(c.address)?.tab ?? null,
+    }));
+    return {
+      address: k.address, space, name: sps.find((s) => s.id === space)?.name ?? k.name ?? k.address,
+      title: a?.title ?? k.title ?? "", own: statusOf(k), children,
+      status: worst([statusOf(k), ...children.map((c) => c.status)]),
+    };
+  });
+  list.sort((x, y) => (RANK[x.status] ?? 4) - (RANK[y.status] ?? 4) || x.name.localeCompare(y.name));
+  return { list, seen: new Set(leads.map((k) => k.address)) };
 }
 
 // The agent a terminal runs, as a short name ("claude", "opencode", "codex"): the program
