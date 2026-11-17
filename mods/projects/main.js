@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Alerts } from "./alerts.js";
-import { spaces, agents, terminals, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
+import { spaces, agents, terminals, panes, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 import { readFolders, FOLDERS } from "./folders.js";
 import { scan, scanPRs, importProjects, findIcons, repoOf } from "./data.js";
@@ -74,7 +74,8 @@ export default class Projects extends View {
     // Refresh as soon as a space opens, closes or moves, or another mod says the tree changed
     // (shared "projects.changed"), not just on the 10s tick. Waits while a refresh runs.
     cx.timer.every(700, (cx) => {
-      const sig = spaces().map((s) => `${s.id}@${place(s)}`).join(",") + "#" + (shared("projects.changed") ?? "");
+      const ps = panes();
+      const sig = spaces().map((s) => `${s.id}@${place(s, ps)}`).join(",") + "#" + (shared("projects.changed") ?? "");
       const projects = this.model();
       publish(this, projects);
       this.alerts.tick(agents(), projects);

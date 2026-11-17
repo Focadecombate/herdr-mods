@@ -3,7 +3,7 @@
 
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, exec, run, openOverlay, shared, knownAgents, notify, home } from "herdr";
+import { exec, run, openOverlay, shared, knownAgents, notify, home } from "herdr";
 import { readFolders, folderOf } from "./folders.js";
 import { ICONS } from "./data.js";
 import { done, firstReview, reviewable, LAST_AGENT } from "./model.js";
@@ -109,8 +109,7 @@ function agentRow(a, t) {
     : svg(ICON("terminal")).size(12).flex_none().text_color(t.dim);
   const note = { blocked: ["needs you", t.blocked], done: ["done", t.done] }[a.status];
   // Quiet agents fade (after herdr-radar): idle 30m dims the name, 2h dims the row.
-  const tab = spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === a.tab);
-  const quiet = a.status === "idle" && tab?.changed_at ? (Date.now() - tab.changed_at) / 60000 : 0;
+  const quiet = a.status === "idle" && a.tabChangedAt ? (Date.now() - a.tabChangedAt) / 60000 : 0;
   const nameColor = quiet > 120 ? t.dim : quiet > 30 ? t.muted : t.foreground;
   return h_flex().id(`a-${a.address}`).h(24).pl(36).pr(8).gap(7).items_center().rounded(6).cursor_pointer()
     .when(a.focused, (el) => el.bg(t.selected)).hover((el) => el.bg(t.hover))

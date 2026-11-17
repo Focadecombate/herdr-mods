@@ -1,7 +1,7 @@
 // The live tree: the scanned projects joined with today's spaces and agents, and the
 // shared "projects.index" and "projects.lastAgent" built from it.
 
-import { spaces, agents, shared, setShared } from "herdr";
+import { spaces, agents, panes, shared, setShared } from "herdr";
 import { RANK, inside, key, place, worst } from "./util.js";
 
 // A worktree whose PR is merged or closed: its work is done, so it can be cleaned up.
@@ -26,13 +26,18 @@ export function firstReview(path, now = Date.now()) {
 // `trees` and `prs` are what data.js scanned.
 export function buildModel(trees, prs, pinned = new Set()) {
   const all = spaces();
-  const ags = agents();
+  // When each agent's tab last changed, for the sidebar's quiet fade (view.js agentRow).
+  const tabChanged = new Map(all.flatMap((s) => (s.tabs ?? []).map((x) => [x.id, x.changed_at])));
+  const ags = agents().map((a) => ({ ...a, tabChangedAt: tabChanged.get(a.tab) ?? null }));
+  // Each space's place, once: place() per space per checkout made the render run out of time.
+  const ps = panes();
+  const places = new Map(all.map((s) => [s.id, place(s, ps)]));
   const used = new Set();
   const perTree = Object.entries(trees).map(([k, tr]) => {
     const rows = tr.checkouts.map((c, i) => {
       // The spaces showing this checkout: their place is in it and in no deeper checkout.
       const mine = all.filter((s) => (s.machine ?? null) === tr.on && (() => {
-        const at = place(s);
+        const at = places.get(s.id);
         return at && inside(at, c.path) && !tr.checkouts.some((o) => o.path.length > c.path.length && inside(at, o.path));
       })());
       mine.forEach((s) => used.add(s.id));
@@ -82,7 +87,7 @@ export function buildModel(trees, prs, pinned = new Set()) {
   const projects = joined;
   const other = all.filter((s) => !used.has(s.id) && !pinned.has(s.id)).map((s) => {
     const rowAgents = ags.filter((a) => a.space === s.id);
-    return { path: place(s) ?? "", branch: s.name, space: s, active: s.active, agents: rowAgents, status: worst(rowAgents.map((a) => a.status)), pr: null };
+    return { path: places.get(s.id) ?? "", branch: s.name, space: s, active: s.active, agents: rowAgents, status: worst(rowAgents.map((a) => a.status)), pr: null };
   });
   if (other.length) projects.push({ id: "other", on: null, main: "", name: "Other", rows: other, other: true });
   const rank = (p) => Math.min(...p.rows.map((r) => RANK[r.status] ?? 4), 4);

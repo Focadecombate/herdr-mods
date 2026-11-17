@@ -10,7 +10,8 @@ export const key = (on, path) => `${on ?? ""}|${path}`;
 export const worst = (statuses) => statuses.reduce((w, s) => ((RANK[s] ?? 4) < (RANK[w] ?? 4) ? s : w), null);
 
 // Where a space is now: its first terminal's live folder, else where it was made.
-export function place(s) {
+// `panes()` is a host call that copies every pane: callers looping over spaces pass it once.
+export function place(s, ps = panes()) {
   const tabs = new Set((s.tabs ?? []).map((t) => t.id));
-  return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
+  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
