@@ -246,3 +246,18 @@ export async function findIcons(trees, pending) {
   for (const tr of todo) pending.delete(tr.same);
   return true;
 }
+
+
+// What needs the user, per orchestrator lead: <store>/needs.json, which herdr-orchestrate's
+// needs.py rewrites every 5 minutes. A lead's store path is in ~/.herdr/orchestrate/.current-<lead>.
+export async function leadNeeds(addresses) {
+  const out = {};
+  for (const a of addresses) {
+    const p = await exec("cat", [`${home()}/.herdr/orchestrate/.current-${a}`]);
+    if (p.code !== 0 || !p.stdout.trim()) continue;
+    const r = await exec("cat", [`${p.stdout.trim()}/needs.json`]);
+    if (r.code !== 0) continue;
+    try { out[a] = JSON.parse(r.stdout); } catch { /* half-written file: next tick */ }
+  }
+  return out;
+}

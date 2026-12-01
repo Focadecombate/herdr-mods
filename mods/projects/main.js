@@ -16,7 +16,7 @@ import { Alerts } from "./alerts.js";
 import { spaces, agents, terminals, panes, run, theme, openOverlay, layout, nextCommand, pickFolder, shared, setShared, notify } from "herdr";
 import { AutoTitle } from "./autotitle.js";
 import { readFolders, FOLDERS } from "./folders.js";
-import { scan, scanPRs, importProjects, findIcons, repoOf } from "./data.js";
+import { scan, scanPRs, importProjects, findIcons, repoOf, leadNeeds } from "./data.js";
 import { buildModel, publish, orchestrators } from "./model.js";
 import { menu, rail, grouped, cleanable, orchestratorSection } from "./view.js";
 import { ICON, inside, key, place } from "./util.js";
@@ -54,6 +54,8 @@ export default class Projects extends View {
     this.iconing = new Set();
     cx.timer.every(10000, (cx) => this.refresh(cx));
     cx.timer.every(60000, (cx) => this.refreshPRs(cx));
+    this.needs = {}; // lead address -> its program's needs.json
+    cx.timer.every(30000, (cx) => this.refreshNeeds(cx));
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
     this.titles = new AutoTitle();
     this.alerts = new Alerts();
@@ -99,6 +101,13 @@ export default class Projects extends View {
         if (withPRs || fresh) this.refreshPRs(cx);
         cx.spawn(async (cx) => { if (await findIcons(this.trees, this.iconing)) cx.notify(); });
       } finally { this.busy = false; }
+      cx.notify();
+    });
+  }
+
+  refreshNeeds(cx) {
+    cx.spawn(async (cx) => {
+      this.needs = await leadNeeds([...this.leads]).catch(() => ({}));
       cx.notify();
     });
   }
@@ -165,7 +174,7 @@ export default class Projects extends View {
         .child(div().id("overview").p(3).rounded(5).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
           .on_click(() => openOverlay({ mod: "overview", kind: "dialog", width: 0.8, height: 0.8 }))
           .child(svg("mods/overview/activity.svg").size(13))))
-      .when(this.orch.length > 0, (el) => el.child(orchestratorSection(this, this.orch, t)))
+      .when(this.orch.length > 0, (el) => el.child(orchestratorSection(this, this.orch, t, this.needs)))
       .children(grouped(this, projects, t))
       .when(projects.length === 0, (el) => el.child(div().p(8).text_color(t.dim).child("No spaces yet. Alt+N starts an agent in a new worktree.")));
   }
