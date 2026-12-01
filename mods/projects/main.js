@@ -56,6 +56,7 @@ export default class Projects extends View {
     cx.timer.every(60000, (cx) => this.refreshPRs(cx));
     this.needs = {}; // lead address -> its program's needs.json
     cx.timer.every(30000, (cx) => this.refreshNeeds(cx));
+    cx.timer.after(3000, (later) => this.refreshNeeds(later ?? cx));
     // Tab names follow their work (autotitle.js); here because this mod is always in the layout.
     this.titles = new AutoTitle();
     this.alerts = new Alerts();
@@ -107,7 +108,13 @@ export default class Projects extends View {
 
   refreshNeeds(cx) {
     cx.spawn(async (cx) => {
+      if (!this.orch) this.scanOrchestrators();
       this.needs = await leadNeeds([...this.leads]).catch(() => ({}));
+      // The Needs panel tab (mods/needs) draws these; oldest need first across leads.
+      const list = (this.orch ?? []).filter((o) => this.needs[o.address])
+        .map((o) => ({ address: o.address, name: o.name, ...this.needs[o.address] }))
+        .sort((a, b) => (a.needs[0]?.first_seen ?? "~").localeCompare(b.needs[0]?.first_seen ?? "~"));
+      if (JSON.stringify(list) !== JSON.stringify(shared("orch.needs") ?? [])) setShared("orch.needs", list);
       cx.notify();
     });
   }

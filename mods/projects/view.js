@@ -345,29 +345,7 @@ export function orchestratorSection(v, list, t, waiting = {}) {
           .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: o.address }); run("mod.open", { name: "agent-flow" }); })
           .child(svg("mods/agent-flow/flow.svg").size(10))
           .child("Flow")))
-      .children(needRows(o, waiting[o.address], t))
       .children(o.children.map((c) => workerRow(c, t))))));
-}
-
-// How long a need has been open: 5m, 3h, 2d.
-function age(iso) {
-  const m = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
-  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
-}
-
-// Under a lead: what needs the user (oldest first, from its needs.json), then its last decisions.
-// A click focuses the lead, where the user answers in chat.
-function needRows(o, data, t) {
-  if (!data) return [];
-  const shown = data.needs.slice(0, 8).map((n, i) => h_flex().id(`need-${o.address}-${i}`).h(22).pl(36).pr(8).gap(6)
-    .items_center().rounded(6).cursor_pointer().hover((el) => el.bg(t.hover))
-    .on_click(() => run("agent.focus", { terminal: o.address }))
-    .child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(n.first_seen)))
-    .child(div().flex_1().min_w(0).truncate().text_size(11.5)
-      .text_color(n.kind === "source-stale" ? t.dim : t.foreground).child(n.text)));
-  if (data.needs.length > 8) shown.push(div().pl(36).text_size(11).text_color(t.dim).child(`+${data.needs.length - 8} more: orch needs`));
-  return shown.concat((data.decisions ?? []).map((d, i) => div().id(`dec-${o.address}-${i}`).pl(36).pr(8).truncate()
-    .text_size(11).text_color(t.dim).child(`decided: ${d.decision} -> ${d.why}`)));
 }
 
 // Folders first (by name), each with its projects; then projects in no folder.

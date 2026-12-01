@@ -138,6 +138,13 @@
                       "content": {
                         "mod": "automations"
                       }
+                    },
+                    {
+                      "type": "block",
+                      "id": "needs",
+                      "content": {
+                        "mod": "needs"
+                      }
                     }
                   ],
                   "active": "files"
