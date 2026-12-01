@@ -249,13 +249,17 @@ export async function findIcons(trees, pending) {
 
 
 // What needs the user, per orchestrator lead: <store>/needs.json, which herdr-orchestrate's
-// needs.py rewrites every 5 minutes. A lead's store path is in ~/.herdr/orchestrate/.current-<lead>.
+// needs.py rewrites every 5 minutes. A lead's store path is in ~/.herdr/orchestrate/.current-<id>
+// on the lead's own machine: "desktop/t2y" is t2y there; a bare "t4" is on this computer.
 export async function leadNeeds(addresses) {
   const out = {};
   for (const a of addresses) {
-    const p = await exec("cat", [`${home()}/.herdr/orchestrate/.current-${a}`]);
+    const slash = a.lastIndexOf("/");
+    const on = slash < 0 ? undefined : a.slice(0, slash);
+    const id = a.slice(slash + 1);
+    const p = await exec("sh", ["-c", 'cat "$HOME/.herdr/orchestrate/.current-$1"', "sh", id], { on });
     if (p.code !== 0 || !p.stdout.trim()) continue;
-    const r = await exec("cat", [`${p.stdout.trim()}/needs.json`]);
+    const r = await exec("cat", [`${p.stdout.trim()}/needs.json`], { on });
     if (r.code !== 0) continue;
     try { out[a] = JSON.parse(r.stdout); } catch { /* half-written file: next tick */ }
   }
