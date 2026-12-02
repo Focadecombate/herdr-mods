@@ -1,7 +1,8 @@
 // Needs: the right-panel tab listing what needs the user in each orchestrator program, oldest
 // first, then the program's last decisions. The Projects mod reads each lead's needs.json
 // (herdr-orchestrate's needs.py rewrites it every 5 minutes) and shares it as "orch.needs".
-// A click on a row focuses the lead, where the user answers in chat.
+// A click on the program focuses the lead; a click on a need also pastes its text into the
+// lead's input (through the clipboard, without Enter), so the user answers right after it.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -15,6 +16,11 @@ function age(iso) {
 
 function program(lead, t) {
   const focus = () => run("agent.focus", { terminal: lead.address });
+  const fill = (text) => (_e, cx) => {
+    cx.write_to_clipboard(text);
+    focus();
+    run("terminal.paste");
+  };
   const header = h_flex().id(`lead-${lead.address}`).h(28).px(8).gap(7).items_center().rounded(6).cursor_pointer()
     .hover((el) => el.bg(t.hover)).on_click(focus)
     .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(lead.program))
@@ -22,7 +28,7 @@ function program(lead, t) {
       .child(`${lead.name} · ${lead.stale ? "stale, " : ""}checked ${age(lead.updated)} ago`));
   const needs = lead.needs.length
     ? lead.needs.map((n, i) => h_flex().id(`need-${lead.address}-${i}`).min_h(24).px(8).gap(8).items_start().rounded(6)
-      .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(focus)
+      .cursor_pointer().hover((el) => el.bg(t.hover)).on_click(fill(n.text))
       .child(div().flex_none().w(26).pt(1).text_size(10.5).text_color(age(n.first_seen).endsWith("d") ? t.blocked : t.dim).child(age(n.first_seen)))
       .child(div().flex_1().min_w(0).text_size(12).text_color(n.kind === "source-stale" ? t.dim : t.foreground).child(n.text)))
     : [div().px(8).text_size(12).text_color(t.dim).child("Nothing needs you.")];
