@@ -18,6 +18,7 @@ workflow: agents in git worktrees, grouped by project, with their PRs and CI.
 | `orca-tabs` | Herdr's tab bar (`mod.clone tabs`) with an **Automations** button beside Files and Changes when the layout has the herdr-automations panel. |
 | `agent-flow` | **Ctrl+Shift+G**: [herdr-agent-flow](https://github.com/MarcozVD/herdr-agent-flow) (MIT), a live diagram of the focused space's lead, its workers and their subagents, with model, context and the messages between them; Diagram, Map and Timeline views. Changed here: the scanner reads every Claude config dir (`~/.claude`, `~/.claude-<account>`), so workers on another account show their model and subagents. |
 | `reviewer` | [herdr-reviewer](https://github.com/vytasgavelis/herdr-reviewer) (MIT), the Changes panel in `layouts/orca.json`: a pull-request style review of the diff, comments sent to the agent. Changed here: "vs main" diffs against `origin/main`, and a **Fetch** button runs `git fetch origin`. |
+| `activity` | The `activity` mod of [herdr-editor-layout](https://github.com/yama-lei/herdr-editor-layout) (Apache-2.0), the Explorer `layouts/orca.json` shows in place of the Files panel: right-click to rename, delete to Trash, reveal. Changed here: the periodic refresh lists each open folder's own files, not its parent's (the project root showed up inside `src`). |
 
 `layouts/orca.json` is Herdr's main layout with `projects` in place of Spaces and
 Agents, and a slot for the [herdr-automations](https://github.com/DnzzL/herdr-automations)
@@ -94,8 +95,6 @@ never removes a project or folder.
 ## Needs
 
 - `git`, and `gh` signed in for PR and CI badges.
-- The `activity` mod from [herdr-editor-layout](https://github.com/yama-lei/herdr-editor-layout):
-  `layouts/orca.json` shows its Explorer (right-click to rename, delete to Trash, reveal) in place of the Files panel.
 - Agents on PATH in a login shell (`zsh -lc`): the dialog finds agents there,
   because Herdr's own `installed` check reports none on this setup.
 - Shells that don't attach tmux inside Herdr: in `.zshrc`, skip tmux autostart
