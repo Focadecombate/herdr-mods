@@ -118,7 +118,7 @@ export function orchestrators(terms, ags, sps, seen) {
     }));
     return {
       address: k.address, space, name: sps.find((s) => s.id === space)?.name ?? k.name ?? k.address,
-      title: a?.title ?? k.title ?? "", own: statusOf(k), children,
+      title: a?.title ?? k.title ?? "", tab: a?.tab ?? null, own: statusOf(k), children,
       status: worst([statusOf(k), ...children.map((c) => c.status)]),
     };
   });

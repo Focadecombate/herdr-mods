@@ -317,7 +317,8 @@ function workerRow(c, t) {
 }
 
 // Pinned above the projects: every lead agent (one that started workers with `hc run`) and
-// its workers. A click focuses the lead; Flow opens the agent-flow diagram on it.
+// its workers. A click focuses the lead, or gives it a tab when it has no pane; Flow opens
+// the agent-flow diagram on it.
 export function orchestratorSection(v, list, t, waiting = {}) {
   const folded = v.folded.orchestrators;
   const needs = list.reduce((n, o) => n + [o.own, ...o.children.map((c) => c.status)].filter((s) => s === "blocked").length
@@ -334,7 +335,7 @@ export function orchestratorSection(v, list, t, waiting = {}) {
     .when(!folded, (el) => el.children(list.map((o) => v_flex()
       .child(h_flex().id(`lead-${o.address}`).py(4).pl(14).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .hover((el) => el.bg(t.hover))
-        .on_click(() => run("agent.focus", { terminal: o.address }))
+        .on_click(() => o.tab ? run("agent.focus", { terminal: o.address }) : run("terminal.keep", { terminal: o.address, place: "tab" }))
         .child(statusIcon(o.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(t.muted)))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_color(t.foreground).child(o.name))

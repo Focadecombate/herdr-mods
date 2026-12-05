@@ -9,7 +9,7 @@ const { orchestrators } = await import("../model.js");
 const term = (address, o = {}) => ({ address, state: "live", status: "idle", parent: null, name: null, labels: {}, ...o });
 const sp = [{ id: "s1", name: "Acme orchestrator" }, { id: "s2", name: "ACME-1270" }];
 const ags = [
-  { address: "t2d", space: "s1", status: "idle", title: "Herdr workers" },
+  { address: "t2d", space: "s1", status: "idle", title: "Herdr workers", tab: "tb1" },
   { address: "t2g", space: "s1", status: "working", title: "rebase" },
   { address: "t26", space: "s2", status: "idle" },
 ];
@@ -18,6 +18,7 @@ const one = orchestrators([term("t2d"), term("t2g", { parent: "t2d", name: "reba
 assert.deepEqual(one.list.map((o) => o.address), ["t2d"], "an agent that started a worker is a lead; a lone agent is not");
 assert.equal(one.list[0].name, "Acme orchestrator", "a lead is named after its space");
 assert.equal(one.list[0].space, "s1");
+assert.equal(one.list[0].tab, "tb1", "a lead in a pane carries its tab, so a click focuses it");
 assert.deepEqual(one.list[0].children.map((c) => [c.address, c.name, c.status]), [["t2g", "rebase-conflicts", "working"]], "workers by hc name, status from agents()");
 assert.equal(one.list[0].status, "working", "a lead shows the most urgent status of itself and its workers");
 assert.deepEqual([...one.seen], ["t2d"]);
@@ -31,6 +32,9 @@ assert.deepEqual([...gone.seen], [], "and forgotten");
 const nested = orchestrators([term("a"), term("b", { parent: "a" }), term("c", { parent: "b" })], [], [], new Set());
 assert.deepEqual(nested.list.map((o) => o.address), ["a"], "a worker that starts its own workers stays under its lead");
 assert.deepEqual(nested.list[0].children.map((c) => c.address), ["b"]);
+
+const headless = orchestrators([term("h"), term("h1", { parent: "h" })], [], [], new Set());
+assert.equal(headless.list[0].tab, null, "a lead with no pane has no tab, so a click gives it one");
 
 const finished = orchestrators([term("a"), term("b", { parent: "a", state: "exited" })], [], [], new Set());
 assert.deepEqual(finished.list, [], "finished workers don't make a lead");
