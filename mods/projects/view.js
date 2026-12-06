@@ -316,6 +316,9 @@ function workerRow(c, t) {
     .when(Boolean(note), (el) => el.child(div().flex_none().text_size(10.5).text_color(note[1]).child(note[0])));
 }
 
+// Focuses a lead, or gives it a tab (which takes focus) when it has no pane.
+const showLead = (o) => o.tab ? run("agent.focus", { terminal: o.address }) : run("terminal.keep", { terminal: o.address, place: "tab" });
+
 // Pinned above the projects: every lead agent (one that started workers with `hc run`) and
 // its workers. A click focuses the lead, or gives it a tab when it has no pane; Flow opens
 // the agent-flow diagram on it.
@@ -335,7 +338,7 @@ export function orchestratorSection(v, list, t, waiting = {}) {
     .when(!folded, (el) => el.children(list.map((o) => v_flex()
       .child(h_flex().id(`lead-${o.address}`).py(4).pl(14).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
         .hover((el) => el.bg(t.hover))
-        .on_click(() => o.tab ? run("agent.focus", { terminal: o.address }) : run("terminal.keep", { terminal: o.address, place: "tab" }))
+        .on_click(() => showLead(o))
         .child(statusIcon(o.status, t, svg(ICON("git-branch")).size(12).flex_none().text_color(t.muted)))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_color(t.foreground).child(o.name))
@@ -343,7 +346,7 @@ export function orchestratorSection(v, list, t, waiting = {}) {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(String(o.children.length)))
         .child(h_flex().id(`flow-${o.address}`).flex_none().h(17).px(5).gap(3).items_center().rounded(4)
           .cursor_pointer().bg(t.raised).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: o.address }); run("mod.open", { name: "agent-flow" }); })
+          .on_click((_e, cx) => { cx.stop_propagation(); showLead(o); run("mod.open", { name: "agent-flow" }); })
           .child(svg("mods/agent-flow/flow.svg").size(10))
           .child("Flow")))
       .children(o.children.map((c) => workerRow(c, t))))));
