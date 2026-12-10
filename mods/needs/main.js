@@ -3,6 +3,7 @@
 // (herdr-orchestrate's needs.py rewrites it every 5 minutes) and shares it as "orch.needs".
 // A click on the program focuses the lead; a click on a need also pastes its text into the
 // lead's input (through the clipboard, without Enter), so the user answers right after it.
+// The chevron folds a program to its header and a count; folds are kept in localStorage.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -14,7 +15,7 @@ function age(iso) {
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 }
 
-function program(lead, t) {
+function program(lead, t, folded, fold) {
   const focus = () => run("agent.focus", { terminal: lead.address });
   const fill = (text) => (_e, cx) => {
     cx.write_to_clipboard(text);
@@ -23,7 +24,13 @@ function program(lead, t) {
   };
   const header = h_flex().id(`lead-${lead.address}`).h(28).px(8).gap(7).items_center().rounded(6).cursor_pointer()
     .hover((el) => el.bg(t.hover)).on_click(focus)
+    .child(div().id(`fold-${lead.address}`).flex_none().p(2).rounded(4).text_color(t.dim)
+      .hover((s) => s.bg(t.raised).text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); fold(lead.address, cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11)))
     .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(lead.program))
+    .when(folded && lead.needs.length > 0, (el) => el.child(div().flex_none().h(16).px(5).rounded(8).bg(t.blocked)
+      .text_size(10.5).font_semibold().text_color(t.background).child(String(lead.needs.length))))
     .child(div().flex_none().text_size(11).text_color(lead.stale ? t.blocked : t.dim)
       .child(`${lead.name} · ${lead.stale ? "stale, " : ""}checked ${age(lead.updated)} ago`));
   const needs = lead.needs.length
@@ -34,6 +41,7 @@ function program(lead, t) {
     : [div().px(8).text_size(12).text_color(t.dim).child("Nothing needs you.")];
   const decided = (lead.decisions ?? []).map((d, i) => div().id(`dec-${lead.address}-${i}`).px(8).text_size(11)
     .text_color(t.dim).child(`decided: ${d.decision} -> ${d.why}`));
+  if (folded) return v_flex().pb(8).border_b(1).border_color(t.border).child(header);
   return v_flex().gap(2).pb(8).border_b(1).border_color(t.border)
     .child(header).children(needs)
     .when(decided.length > 0, (el) => el.child(div().px(8).pt(4).text_size(10.5).text_color(t.muted).child("Last decisions")).children(decided));
@@ -41,7 +49,14 @@ function program(lead, t) {
 
 export default class Needs extends View {
   init(_props, cx) {
+    this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
     cx.timer.every(15000, (cx) => cx.notify()); // ages move even when the list does not
+  }
+
+  fold(address, cx) {
+    this.folded[address] = !this.folded[address];
+    localStorage.setItem("folded", JSON.stringify(this.folded));
+    cx.notify();
   }
 
   render() {
@@ -52,6 +67,6 @@ export default class Needs extends View {
         .child(svg("mods/needs/needs.svg").size(13)).child(div().flex_1().child("What needs you")))
       .when(leads.length === 0, (el) => el.child(div().px(8).text_color(t.dim)
         .child("No orchestrator lead with a needs list. A lead gets one with orch needs repos add.")))
-      .children(leads.map((lead) => program(lead, t)));
+      .children(leads.map((lead) => program(lead, t, Boolean(this.folded[lead.address]), (a, cx) => this.fold(a, cx))));
   }
 }
