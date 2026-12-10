@@ -56,7 +56,7 @@ any number of Linear logins, one per workspace:
 {
   "jira": { "site": "acme.atlassian.net", "statuses": { "review": "In review" } },
   "linear": { "ev": { "headerFile": "~/.config/herdr-app/linear-ev.header" } },
-  "folders": { "const": { "tracker": "jira" }, "ev": { "tracker": "linear", "account": "ev" } },
+  "folders": { "work": { "tracker": "jira" }, "ev": { "tracker": "linear", "account": "ev" } },
   "projects": { "~/projects/acme/api": { "tracker": "jira", "project": "API" } }
 }
 ```

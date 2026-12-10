@@ -86,7 +86,7 @@ export interface KanbanConfig {
    *  Start work opens the dialog on the project an issue belongs to. */
   projects?: Record<string, ProjectTracker>;
   /** The same per Herdr folder (shared "projects.folders", by name, any case): every project
-   *  in it, today's and future ones: { "const": { tracker: "jira" }, "ev": { tracker: "linear", account: "ev" } }.
+   *  in it, today's and future ones: { "work": { tracker: "jira" }, "ev": { tracker: "linear", account: "ev" } }.
    *  An entry in `projects` wins over its folder's. */
   folders?: Record<string, ProjectTracker>;
 }

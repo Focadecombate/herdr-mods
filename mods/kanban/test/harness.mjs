@@ -291,7 +291,7 @@ await test("projectFor: each issue to the project whose tracker login and team m
 // Reached from: opening the board, which reads kanban.json, "projects.folders" and "projects.known".
 await test("withFolders: a folder's tracker covers its projects, by hand or by path; explicit entries win", async () => {
   const folders = {
-    folders: [{ id: "f1", name: "const", path: null }, { id: "f2", name: "EV", path: "/p/acme" }, { id: "f3", name: "personal", path: null }],
+    folders: [{ id: "f1", name: "work", path: null }, { id: "f2", name: "EV", path: "/p/acme" }, { id: "f3", name: "personal", path: null }],
     of: { "|/p/acme/backend": "f1", "|/p/acme/frontend": "f1", "|/p/acme/moved-out": null, "|/p/mine": "f3" },
   };
   const known = {
@@ -303,7 +303,7 @@ await test("withFolders: a folder's tracker covers its projects, by hand or by p
     "|/p/mine": { on: null, main: "/p/mine", name: "mine" },
   };
   const cfg = {
-    folders: { const: { tracker: "jira" }, ev: { tracker: "linear", account: "ev" } },
+    folders: { work: { tracker: "jira" }, ev: { tracker: "linear", account: "ev" } },
     projects: { "/p/acme/frontend": { tracker: "linear", account: "me" } },
   };
   const out = withFolders(cfg, folders, known);
@@ -319,7 +319,7 @@ await test("withFolders: a folder's tracker covers its projects, by hand or by p
 // Reached from: a card's colored edge and folder name.
 await test("folderFor: a project's folder, by hand or by path, for its color", async () => {
   const folders = {
-    folders: [{ id: "f1", name: "const", path: null, color: "ansi4" }, { id: "f2", name: "ev", path: "/p/acme" }],
+    folders: [{ id: "f1", name: "work", path: null, color: "ansi4" }, { id: "f2", name: "ev", path: "/p/acme" }],
     of: { "|/p/acme/backend": "f1", "|/p/acme/out": null },
   };
   eq("by hand", folderFor("/p/acme/backend", folders)?.color, "ansi4");
@@ -506,10 +506,10 @@ await test("board: chips show and hide a source's cards, and the count says so",
 
 // Reached from: Alt+I, with the project's folder colored in the Projects tree.
 await test("board: a card takes its folder's color and names folder and repo", async () => {
-  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "const", path: join(HOME, "projects/acme"), color: "ansi3" }], of: {} };
+  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "work", path: join(HOME, "projects/acme"), color: "ansi3" }], of: {} };
   const v = await board(BOARD);
   const card = byId(v.render(), "c-jira:FOC-149");
-  eq("folder › repo", texts(card).includes("const › backend"), true);
+  eq("folder › repo", texts(card).includes("work › backend"), true);
   eq("key in the folder color", texts(byId(card, "k-jira:FOC-149")).concat(callsOf(byId(card, "k-jira:FOC-149"), "text_color")), ["FOC-149", "ansi3"]);
   eq("Linear card, no folder: theme colors", callsOf(byId(v.render(), "k-ev:ENG-12"), "text_color"), ["accent"]);
   world.shared["projects.folders"] = undefined;
