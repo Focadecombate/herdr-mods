@@ -249,7 +249,7 @@ export async function findIcons(trees, pending) {
 
 
 // What needs the user, per orchestrator lead: <store>/needs.json, which herdr-orchestrate's
-// needs.py rewrites every 5 minutes. A lead's store path is in ~/.herdr/orchestrate/.current-<id>
+// needs.py rewrites on each 'orch needs refresh'. A lead's store path is in ~/.herdr/orchestrate/.current-<id>
 // on the lead's own machine: "desktop/t2y" is t2y there; a bare "t4" is on this computer.
 export async function leadNeeds(addresses) {
   const out = {};

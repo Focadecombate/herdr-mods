@@ -124,6 +124,57 @@ never removes a project or folder.
   when `HC_TERMINAL_ID` is set. Otherwise agents land in a tmux session and Herdr
   can't see their status.
 
+## Agent skills
+
+Claude Code skills that go with the mods. Link the ones you want into `~/.claude/skills`:
+
+| Skill | What it does |
+| --- | --- |
+| `herdr-orchestrate` | A lead agent creates worktrees, starts `claude-worker` and `claude-reviewer` agents with `hc run`, drains their reports and checks them against git, with a program store under `~/.herdr/orchestrate/<program>`. Its `needs.py` feeds the Orchestrators list and the `needs` panel. |
+| `polish` | Runs deslop, simplify, no-comments, a complexity ratchet, the reviews and lint before a PR, and stamps the commit. Repo-specific checks go in `profiles/<owner>.md` (copy `TEMPLATE.md`). |
+| `pr-comments` | Works through a PR's review comments: fixes, drafted replies, resolve. `scripts/pr_clean.py` says whether a PR is clean to merge. |
+| `verify` | Proves a change works before a commit: runs the narrowest real tests, lint and type checks for the changed code and reads their output. `polish` ends with it. |
+| `ci-debug` | Diagnoses failing CI on a PR or branch with `gh`: finds the failing step and its root cause, and proposes a fix. |
+| `mutation-check` | Proves the tests pin each acceptance criterion: plants one bug per criterion, runs the tests, keeps a plant only when a test fails on an assertion, and restores every file. `polish` reruns it after a behavior fix. |
+| `flag-rollout` | Rolls a feature flag out step by step while watching the logs, with a saved rollback per step. Provider, log tool and targeting go in `profiles/<project>.md` (copy `TEMPLATE.md`); PostHog notes are in `references/posthog.md`. |
+
+```sh
+for s in herdr-orchestrate polish pr-comments verify ci-debug mutation-check flag-rollout; do ln -s "$PWD/skills/$s" ~/.claude/skills/$s; done
+ln -s "$PWD/skills/herdr-orchestrate/hc-templates" ~/.config/herdr-core/templates
+```
+
+The lead guard keeps a lead from starting a bare `claude` with `hc run` (which skips the
+template) and from long `sleep`s. Add it to the `hooks` in `~/.claude/settings.json`:
+
+```json
+"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+  "command": "~/.claude/skills/herdr-orchestrate/scripts/lead-guard.sh"}]}]
+```
+
+Requirements:
+
+- herdr-core (`hc`), `gh`, `jq` and Python 3.11+.
+- [pstack](https://github.com/michael-denyer/pstack-claude): the orchestrate, swarm, arena and
+  interrogate playbooks `herdr-orchestrate` follows, and the deslop, simplify and no-comments
+  steps of `polish`. `herdr-orchestrate` reads it from
+  `~/.claude/plugins/marketplaces/pstack-claude`, where this install puts it:
+
+  ```text
+  /plugin marketplace add michael-denyer/pstack-claude
+  /plugin install pstack@pstack-claude
+  ```
+
+- Claude Code's built-in [`/code-review`, `/security-review` and `/loop`](https://code.claude.com/docs/en/slash-commands),
+  which `polish` and `pr-comments` call.
+- The `/adversarial-review` plugin, for the `polish` step and the W5 drill that use it.
+- [cccc](https://github.com/moznion/cccc) for the complexity ratchet in `polish`.
+- [ai-memory](https://github.com/akitaonrails/ai-memory), optional: memory shared by the lead and
+  its workers across sessions (its MCP server's `memory_query` is how `polish` reads a repo's
+  gotchas), and decisions answered from its web inbox (`$AI_MEMORY_URL`). Without it, those
+  steps are skipped.
+
+These are copies of private skills, so a few steps name a skills repo of your own (`$SKILLS_REPO`).
+
 ## License
 
 MIT, see `LICENSE`. The mods in `mods/agent-flow`, `mods/reviewer` and `mods/activity` come

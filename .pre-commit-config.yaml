@@ -23,3 +23,10 @@ repos:
         language: script
         files: ^mods/.*\.(js|mjs)$
         pass_filenames: false
+      - id: skill-tests
+        name: skill tests
+        # git exports GIT_DIR and GIT_INDEX_FILE to hooks; tests that make scratch repos must not see them
+        entry: sh -c 'unset $(git rev-parse --local-env-vars); exec uv run --no-project -q --with pytest python -m pytest -q -p no:cacheprovider skills'
+        language: system
+        files: ^skills/
+        pass_filenames: false

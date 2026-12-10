@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The orch CLI, with the store resolved per lead so it survives fresh shells.
+#   orch use <slug> [--from <group>]  select (and init) ~/.herdr/orchestrate/<slug> for this lead;
+#                         --from adds the group's shared standing orders it does not have yet
+#   orch share <group> <line>         add a standing order to the group's shared file
+#                         (~/.herdr/orchestrate/_shared/<group>.md) and to the selected program
+#   orch store           print the selected store path
+#   orch log <phase> <decision> <why> <evidence> <result>   append to decisions.tsv
+#   orch <anything else> orch_store.py (init, unit, ledger, inbox, gate, standing, status)
+set -euo pipefail
+
+PSTACK=${PSTACK:-$HOME/.claude/plugins/marketplaces/pstack-claude/plugins/pstack/skills}
+root=$HOME/.herdr/orchestrate
+pointer=$root/.current-${HC_TERMINAL_ID:-nolead}
+# The store CLI is orch_store.py, a Python port of the orch.ts that pstack shipped until 0.9.122.
+orch_ts() { python3 -I "$(dirname "$0")/orch_store.py" "$@"; }
+
+# Add each line of a shared file that the store's preferences.md does not already hold.
+apply_shared() { # <store> <shared-file>
+  local line
+  [ -s "$2" ] || { echo "no shared standing orders at $2" >&2; return 0; }
+  while IFS= read -r line; do
+    line=$(sed -E 's/^[[:space:]]*([-*]|[0-9]+\.)[[:space:]]+//' <<<"$line")
+    case $line in '' | '#'*) continue ;; esac
+    grep -qF -- "$line" "$1/preferences.md" 2>/dev/null && continue
+    ORCH_STORE=$1 orch_ts standing add "$line" >/dev/null
+  done <"$2"
+}
+
+case "${1:-}" in
+  use)
+    slug=${2:?slug}
+    mkdir -p "$root/$slug"/{briefs,reports}
+    printf '%s\n' "$root/$slug" >"$pointer"
+    ORCH_STORE=$root/$slug orch_ts init >/dev/null 2>&1 || true
+    if [ "${3:-}" = --from ]; then apply_shared "$root/$slug" "$root/_shared/${4:?group}.md"; fi
+    echo "$root/$slug"
+    exit 0
+    ;;
+  share)
+    group=${2:?group}
+    line=${3:?standing order}
+    mkdir -p "$root/_shared"
+    grep -qF -- "$line" "$root/_shared/$group.md" 2>/dev/null || printf -- '- %s\n' "$line" >>"$root/_shared/$group.md"
+    if [ -s "$pointer" ]; then apply_shared "$(cat "$pointer")" "$root/_shared/$group.md"; fi
+    echo "$root/_shared/$group.md"
+    exit 0
+    ;;
+esac
+
+if [ -z "${ORCH_STORE:-}" ]; then
+  [ -s "$pointer" ] || { echo "no program selected: run 'orch use <slug>'" >&2; exit 1; }
+  ORCH_STORE=$(cat "$pointer")
+fi
+export ORCH_STORE
+
+case "${1:-}" in
+  store) echo "$ORCH_STORE" ;;
+  log) shift; exec "$PSTACK/show-me-your-work/scripts/log.sh" "$ORCH_STORE/decisions.tsv" "$@" ;;
+  ask | answer | todo | open-todos) exec python3 -I "$(dirname "$0")/needs.py" "$@" --store "$ORCH_STORE" ;;
+  needs) shift; exec python3 -I "$(dirname "$0")/needs.py" "${@:-show}" --store "$ORCH_STORE" ;;
+  *) exec python3 -I "$(dirname "$0")/orch_store.py" "$@" ;;
+esac

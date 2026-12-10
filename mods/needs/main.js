@@ -1,6 +1,6 @@
 // Needs: the right-panel tab listing what needs the user in each orchestrator program, oldest
 // first, then the program's last decisions. The Projects mod reads each lead's needs.json
-// (herdr-orchestrate's needs.py rewrites it every 5 minutes) and shares it as "orch.needs".
+// (herdr-orchestrate's needs.py rewrites it on each 'orch needs refresh') and shares it as "orch.needs".
 // A click on the program focuses the lead; a click on a need also pastes its text into the
 // lead's input (through the clipboard, without Enter), so the user answers right after it.
 // The chevron folds a program to its header and a count; folds are kept in localStorage.
