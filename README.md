@@ -103,3 +103,8 @@ never removes a project or folder.
 - Shells that don't attach tmux inside Herdr: in `.zshrc`, skip tmux autostart
   when `HC_TERMINAL_ID` is set. Otherwise agents land in a tmux session and Herdr
   can't see their status.
+
+## License
+
+MIT, see `LICENSE`. The mods in `mods/agent-flow`, `mods/reviewer` and `mods/activity` come
+from other projects and keep their own licenses: see the LICENSE file in each folder.
