@@ -1,7 +1,27 @@
 # herdr-mods
 
-Mods for the Herdr desktop app (herdr-app on herdr-core) that give it an Orca-style
-workflow: agents in git worktrees, grouped by project, with their PRs and CI.
+Mods for the [Herdr](https://herdr.dev) desktop app (herdr-app on herdr-core) that give it an
+Orca-style workflow: agents in git worktrees, grouped by project, with their PRs and CI.
+
+<!-- Screenshot placeholder: save it as docs/screenshot.png and uncomment the line below.
+![Herdr with the projects sidebar](docs/screenshot.png)
+-->
+
+## Quick start
+
+You need Herdr (herdr-app), `git`, `gh` (signed in), `rsync` and `python3`. Optional:
+`nvim` for Alt+E, `acli` and `curl` for the Jira and Linear kanban, `notify-send` (Linux,
+`libnotify`) for blocked-agent alerts, `node` to run the tests.
+
+```sh
+git clone https://github.com/Focadecombate/herdr-mods && cd herdr-mods
+./install.sh
+herdr-app do layout.switch --name orca
+```
+
+Then press **Alt+N** to create a worktree with an agent in it. More under [Install](#install).
+
+## Mods
 
 | Mod | What it does |
 | --- | --- |
