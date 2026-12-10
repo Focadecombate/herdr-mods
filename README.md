@@ -76,7 +76,10 @@ come from the issue; the default is `"{key}: {title}\n{url}"`. For example,
 create and remove paths against scratch repos with real git (gh and Herdr stubbed).
 `node mods/nvim/test/harness.mjs` runs the Alt+E toggle's three states and the double press.
 `node mods/kanban/test/harness.mjs` runs the kanban parsing, moves and Start work against fake
-`acli` and `curl`.
+`acli` and `curl`. `scripts/test.sh` runs them all.
+
+`pre-commit install` sets up the commit checks: JSON, secrets (gitleaks), the tests, and
+words you never want committed, read from `.git/info/blocked-words` (one regex per line).
 
 ## Install
 

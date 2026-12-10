@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: blocked-words
+        name: blocked words
+        entry: scripts/blocked-words.sh
+        language: script
+        types: [text]
+      - id: tests
+        name: mod tests
+        entry: scripts/test.sh
+        language: script
+        files: ^mods/.*\.(js|mjs)$
+        pass_filenames: false
