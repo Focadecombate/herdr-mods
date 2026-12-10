@@ -19,7 +19,7 @@ export interface LinearState {
 
 export interface Issue {
   tracker: Tracker;
-  /** Which login fetched it: "jira", or a key of KanbanConfig.linear ("ev"). Moves use the same login. */
+  /** Which login fetched it: "jira", or a key of KanbanConfig.linear ("team"). Moves use the same login. */
   account: string;
   /** What writes use: the Jira key, or the Linear issue UUID. */
   id: string;
@@ -71,7 +71,7 @@ export interface KanbanConfig {
      *  Workflows differ: Acme's review status is "In review". */
     statuses?: Partial<Record<Column, string>>;
   };
-  /** Linear logins by name, one per workspace: { "ev": { headerFile: "~/.config/herdr-app/linear-ev.header" } }.
+  /** Linear logins by name, one per workspace: { "team": { headerFile: "~/.config/herdr-app/linear-team.header" } }.
    *  headerFile holds one line, `Authorization: lin_api_...`, chmod 600; it is passed as
    *  `curl -H @file` so a key is never in argv. Each login is asked once, however many
    *  projects use it. */
@@ -82,11 +82,11 @@ export interface KanbanConfig {
   prompt?: string;
   /** Which tracker each Herdr project uses, keyed by its main checkout (~ allowed):
    *  { "~/projects/acme/backend": { tracker: "jira", project: "FOC" },
-   *    "~/projects/acme/widgets": { tracker: "linear", account: "ev", team: "WID" } }.
+   *    "~/projects/acme/widgets": { tracker: "linear", account: "team", team: "WID" } }.
    *  Start work opens the dialog on the project an issue belongs to. */
   projects?: Record<string, ProjectTracker>;
   /** The same per Herdr folder (shared "projects.folders", by name, any case): every project
-   *  in it, today's and future ones: { "work": { tracker: "jira" }, "ev": { tracker: "linear", account: "ev" } }.
+   *  in it, today's and future ones: { "work": { tracker: "jira" }, "team": { tracker: "linear", account: "team" } }.
    *  An entry in `projects` wins over its folder's. */
   folders?: Record<string, ProjectTracker>;
 }
@@ -110,7 +110,7 @@ export type ProjectTracker =
 
 export interface FetchResult {
   issues: Issue[];
-  /** One line per login that failed: "Jira: <first line of stderr>", "Linear (ev): <GraphQL error>".
+  /** One line per login that failed: "Jira: <first line of stderr>", "Linear (team): <GraphQL error>".
    *  The other logins still show. */
   errors: string[];
   /** The accounts that failed ("jira", or a Linear login name), in the same order as errors. */

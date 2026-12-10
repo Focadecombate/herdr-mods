@@ -42,7 +42,7 @@ case "$*" in
   *"workitem search"*) if [ -e "$FIX/search-fails" ]; then echo "timed out" >&2; exit 1; fi; cat "$FIX/jira.json" ;;
   *) echo '{}' ;;
 esac`);
-// curl: a mutation answers success. A query answers linear.json for the "ev" login and
+// curl: a mutation answers success. A query answers linear.json for the "team" login and
 // me.json for the "me" login (told apart by the header file), or a GraphQL auth error for
 // "me" when $FIX/me-fails exists.
 tool("curl", `
@@ -96,16 +96,16 @@ const ME_STATES = ENG_STATES.map((x) => ({ ...x, id: `me-${x.id}` }));
 writeFileSync(join(S, "me.json"), JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [
   linearIssue("u-3", "ME-3", "Personal chore", "me-s-todo", ME_STATES),
 ] } } } }));
-// Two Linear logins: "ev" (team ENG) and "me" (team ME), one Jira.
-const HEADER = join(S, "linear-ev.header"), ME_HEADER = join(S, "linear-me.header");
+// Two Linear logins: "team" (team ENG) and "me" (team ME), one Jira.
+const HEADER = join(S, "linear-team.header"), ME_HEADER = join(S, "linear-me.header");
 writeFileSync(HEADER, "Authorization: lin_api_SECRET\n");
 writeFileSync(ME_HEADER, "Authorization: lin_api_MINE\n");
 const CFG = {
   jira: { site: "acme.atlassian.net" },
-  linear: { ev: { headerFile: HEADER }, me: { headerFile: ME_HEADER } },
+  linear: { team: { headerFile: HEADER }, me: { headerFile: ME_HEADER } },
   projects: {
     "~/projects/acme/backend": { tracker: "jira", project: "FOC" },
-    "~/projects/acme/widgets": { tracker: "linear", account: "ev", team: "ENG" },
+    "~/projects/acme/widgets": { tracker: "linear", account: "team", team: "ENG" },
     "/abs/personal": { tracker: "linear", account: "me" },
   },
 };
@@ -147,12 +147,12 @@ await test("parseJira: keys, columns by status category, review by name, browse 
 
 // Reached from: the board's columns (Alt+I), every refresh.
 await test("parseLinear: state types to columns, review by name, canceled dropped, errors thrown", async () => {
-  const issues = parseLinear(JSON.stringify(LINEAR), "ev");
+  const issues = parseLinear(JSON.stringify(LINEAR), "team");
   eq("columns", pick(issues), [["ENG-12", "review", "In Review"], ["ENG-13", "todo", "Backlog"]]);
-  eq("ids and links", [issues[0].tracker, issues[0].account, issues[0].id, issues[0].team, issues[0].url], ["linear", "ev", "u-12", "ENG", "https://linear.app/acme/issue/ENG-12"]);
+  eq("ids and links", [issues[0].tracker, issues[0].account, issues[0].id, issues[0].team, issues[0].url], ["linear", "team", "u-12", "ENG", "https://linear.app/acme/issue/ENG-12"]);
   eq("team states kept for moves", issues[0].states.map((s) => s.id), ENG_STATES.map((s) => s.id));
   let err = null;
-  try { parseLinear(JSON.stringify({ errors: [{ message: "Authentication required" }] }), "ev"); } catch (e) { err = e.message; }
+  try { parseLinear(JSON.stringify({ errors: [{ message: "Authentication required" }] }), "team"); } catch (e) { err = e.message; }
   eq("error", err, "Authentication required");
   eq("columnOf canceled", columnOf("linear", "Canceled", "canceled"), null);
   eq("review is a word, not part of one", ["Code Review", "Reviewing", "Preview", "Previewing"].map((s) => columnOf("linear", s, "started")),
@@ -163,8 +163,8 @@ await test("parseLinear: state types to columns, review by name, canceled droppe
 await test("configProblem: entries the board cannot use are named, not crashed on", async () => {
   eq("good", configProblem(CFG), null);
   eq("null project", configProblem({ ...CFG, projects: { "~/x": null } }), 'projects["~/x"] needs a "tracker" of "jira" or "linear"');
-  eq("null folder", configProblem({ ...CFG, folders: { ev: null } }), 'folders["ev"] needs a "tracker" of "jira" or "linear"');
-  eq("null login", configProblem({ ...CFG, linear: { ev: null } }), 'linear["ev"] needs a "headerFile"');
+  eq("null folder", configProblem({ ...CFG, folders: { team: null } }), 'folders["team"] needs a "tracker" of "jira" or "linear"');
+  eq("null login", configProblem({ ...CFG, linear: { team: null } }), 'linear["team"] needs a "headerFile"');
   eq("login named jira", configProblem({ ...CFG, linear: { jira: { headerFile: HEADER } } }), 'a Linear login cannot be named "jira"');
   eq("prompt", configProblem({ ...CFG, prompt: 5 }), '"prompt" must be a string');
   eq("not an object", configProblem([]), "it must be a JSON object");
@@ -206,7 +206,7 @@ await test("moveIssue Jira: transitions by status name, configured names win", a
 
 // Reached from: a card's Move menu, Linear issue.
 await test("moveIssue Linear: picks the team's state, sends it with the key file, never the key", async () => {
-  const [eng12, eng13] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const [eng12, eng13] = parseLinear(JSON.stringify(LINEAR), "team");
   await moveIssue(eng13, "review", CFG);
   const [call] = calls();
   eq("curl", call[0], "curl");
@@ -219,13 +219,13 @@ await test("moveIssue Linear: picks the team's state, sends it with the key file
   eq("started, not review", calls()[0].join(" ").includes("s-doing"), true);
 
   const noReview = ENG_STATES.filter((s) => s.id !== "s-review");
-  const [bare] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-20", "OPS-20", "x", "s-todo", noReview)] } } } }), "ev");
+  const [bare] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-20", "OPS-20", "x", "s-todo", noReview)] } } } }), "team");
   let err = null;
   try { await moveIssue(bare, "review", CFG); } catch (e) { err = e.message; }
   eq("no review state", err, "No In review state in team OPS");
 
   const shuffled = [{ id: "s-ready", name: "Ready for dev", type: "unstarted", position: 7 }, ...ENG_STATES];
-  const [eng30] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-30", "ENG-30", "x", "s-doing", shuffled)] } } } }), "ev");
+  const [eng30] = parseLinear(JSON.stringify({ data: { viewer: { assignedIssues: { nodes: [linearIssue("u-30", "ENG-30", "x", "s-doing", shuffled)] } } } }), "team");
   resetCalls();
   await moveIssue(eng30, "todo", CFG);
   eq("lowest position wins, not list order", [calls()[0].join(" ").includes("s-todo"), calls()[0].join(" ").includes("s-ready")], [true, false]);
@@ -233,7 +233,7 @@ await test("moveIssue Linear: picks the team's state, sends it with the key file
 
 // Reached from: a card's Move, when Linear refuses the write.
 await test("moveIssue Linear: a refused or failed write rejects with Linear's reason", async () => {
-  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "team");
   const reject = async () => { try { await moveIssue(eng12, "done", CFG); return null; } catch (e) { return e.message; } };
   writeFileSync(join(S, "move-reply.json"), JSON.stringify({ errors: [{ message: "Entity not found" }] }));
   eq("GraphQL error", await reject(), "Entity not found");
@@ -248,7 +248,7 @@ await test("moveIssue Linear: a refused or failed write rejects with Linear's re
 await test("fetchIssues: one tracker failing leaves the other on the board", async () => {
   let r = await fetchIssues(CFG);
   eq("every login", r.issues.map((i) => [i.key, i.account]).sort(), [
-    ["ENG-12", "ev"], ["ENG-13", "ev"], ["FOC-140", "jira"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["ME-3", "me"],
+    ["ENG-12", "team"], ["ENG-13", "team"], ["FOC-140", "jira"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["ME-3", "me"],
   ]);
   eq("no errors", [r.errors, r.failed], [[], []]);
   eq("each Linear login asked once", calls().filter((c) => c[0] === "curl").length, 2);
@@ -270,7 +270,7 @@ await test("fetchIssues: one tracker failing leaves the other on the board", asy
   eq("the rest still show", r.issues.some((i) => i.key === "ENG-12") && r.issues.some((i) => i.key === "FOC-149"), true);
 
   resetCalls();
-  r = await fetchIssues({ linear: { ev: CFG.linear.ev } });
+  r = await fetchIssues({ linear: { team: CFG.linear.team } });
   eq("unconfigured tracker is not asked", calls().map((c) => c[0]), ["curl"]);
   eq("and is no error", r.errors, []);
 });
@@ -278,12 +278,12 @@ await test("fetchIssues: one tracker failing leaves the other on the board", asy
 // Reached from: a card's project label, and Start work's folder.
 await test("projectFor: each issue to the project whose tracker login and team match", async () => {
   const [focus] = parseJira(JSON.stringify(JIRA), "acme.atlassian.net");
-  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "team");
   const me3 = parseLinear(readFileSync(join(S, "me.json"), "utf8"), "me")[0];
   eq("jira by project key", projectFor(focus, CFG, HOME), `${HOME}/projects/acme/backend`);
   eq("linear by login and team", projectFor(eng12, CFG, HOME), `${HOME}/projects/acme/widgets`);
   eq("linear login with no team filter", projectFor(me3, CFG, HOME), "/abs/personal");
-  eq("same team, other login", projectFor({ ...eng12, account: "me", team: "ENG" }, { projects: { "/x": { tracker: "linear", account: "ev", team: "ENG" } } }, HOME), null);
+  eq("same team, other login", projectFor({ ...eng12, account: "me", team: "ENG" }, { projects: { "/x": { tracker: "linear", account: "team", team: "ENG" } } }, HOME), null);
   eq("unmapped jira project", projectFor({ ...focus, team: "OPS" }, CFG, HOME), null);
   eq("config not read yet (cached cards draw first)", projectFor(focus, undefined, HOME), null);
 });
@@ -291,7 +291,7 @@ await test("projectFor: each issue to the project whose tracker login and team m
 // Reached from: opening the board, which reads kanban.json, "projects.folders" and "projects.known".
 await test("withFolders: a folder's tracker covers its projects, by hand or by path; explicit entries win", async () => {
   const folders = {
-    folders: [{ id: "f1", name: "work", path: null }, { id: "f2", name: "EV", path: "/p/acme" }, { id: "f3", name: "personal", path: null }],
+    folders: [{ id: "f1", name: "work", path: null }, { id: "f2", name: "TEAM", path: "/p/acme" }, { id: "f3", name: "personal", path: null }],
     of: { "|/p/acme/backend": "f1", "|/p/acme/frontend": "f1", "|/p/acme/moved-out": null, "|/p/mine": "f3" },
   };
   const known = {
@@ -303,14 +303,14 @@ await test("withFolders: a folder's tracker covers its projects, by hand or by p
     "|/p/mine": { on: null, main: "/p/mine", name: "mine" },
   };
   const cfg = {
-    folders: { work: { tracker: "jira" }, ev: { tracker: "linear", account: "ev" } },
+    folders: { work: { tracker: "jira" }, team: { tracker: "linear", account: "team" } },
     projects: { "/p/acme/frontend": { tracker: "linear", account: "me" } },
   };
   const out = withFolders(cfg, folders, known);
   eq("projects", Object.entries(out.projects), [
     ["/p/acme/frontend", { tracker: "linear", account: "me" }],
     ["/p/acme/backend", { tracker: "jira" }],
-    ["/p/acme/widgets", { tracker: "linear", account: "ev" }],
+    ["/p/acme/widgets", { tracker: "linear", account: "team" }],
   ]);
   eq("cfg untouched", Object.keys(cfg.projects), ["/p/acme/frontend"]);
   eq("no folders: same projects", withFolders({ projects: { "/x": { tracker: "jira" } } }, folders, known).projects, { "/x": { tracker: "jira" } });
@@ -319,11 +319,11 @@ await test("withFolders: a folder's tracker covers its projects, by hand or by p
 // Reached from: a card's colored edge and folder name.
 await test("folderFor: a project's folder, by hand or by path, for its color", async () => {
   const folders = {
-    folders: [{ id: "f1", name: "work", path: null, color: "ansi4" }, { id: "f2", name: "ev", path: "/p/acme" }],
+    folders: [{ id: "f1", name: "work", path: null, color: "ansi4" }, { id: "f2", name: "team", path: "/p/acme" }],
     of: { "|/p/acme/backend": "f1", "|/p/acme/out": null },
   };
   eq("by hand", folderFor("/p/acme/backend", folders)?.color, "ansi4");
-  eq("by path", folderFor("/p/acme/widgets", folders)?.name, "ev");
+  eq("by path", folderFor("/p/acme/widgets", folders)?.name, "team");
   eq("taken out by hand", folderFor("/p/acme/out", folders), null);
   eq("none", folderFor("/elsewhere", folders), null);
   eq("no folders yet", folderFor("/p/acme/backend", undefined), null);
@@ -331,11 +331,11 @@ await test("folderFor: a project's folder, by hand or by path, for its color", a
 
 // Reached from: the board's cache, when a refresh has a login failing.
 await test("keepCached: a failed login keeps its cached cards, the rest come fresh", async () => {
-  const cached = [...parseJira(JSON.stringify(JIRA), "acme.atlassian.net"), ...parseLinear(JSON.stringify(LINEAR), "ev")];
-  const freshEv = parseLinear(JSON.stringify(LINEAR), "ev").slice(0, 1);
+  const cached = [...parseJira(JSON.stringify(JIRA), "acme.atlassian.net"), ...parseLinear(JSON.stringify(LINEAR), "team")];
+  const freshEv = parseLinear(JSON.stringify(LINEAR), "team").slice(0, 1);
   const kept = keepCached({ issues: freshEv, errors: ["Jira: down"], failed: ["jira"] }, cached);
-  eq("fresh ev, cached jira", kept.map((i) => [i.key, i.account]), [
-    ["ENG-12", "ev"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["FOC-140", "jira"],
+  eq("fresh team, cached jira", kept.map((i) => [i.key, i.account]), [
+    ["ENG-12", "team"], ["FOC-149", "jira"], ["FOC-150", "jira"], ["FOC-151", "jira"], ["FOC-140", "jira"],
   ]);
   eq("nothing failed: only fresh", keepCached({ issues: freshEv, errors: [], failed: [] }, cached).map((i) => i.key), ["ENG-12"]);
   eq("no cache", keepCached({ issues: freshEv, errors: ["x"], failed: ["jira"] }, null).map((i) => i.key), ["ENG-12"]);
@@ -344,9 +344,9 @@ await test("keepCached: a failed login keeps its cached cards, the rest come fre
 // Reached from: the source chips in the board's header (the filter).
 await test("sourcesOf: one chip per login, in config order, even with no issues", async () => {
   eq("all", sourcesOf(CFG), [
-    { account: "jira", label: "Jira" }, { account: "ev", label: "Linear · ev" }, { account: "me", label: "Linear · me" },
+    { account: "jira", label: "Jira" }, { account: "team", label: "Linear · team" }, { account: "me", label: "Linear · me" },
   ]);
-  eq("linear only", sourcesOf({ linear: { ev: CFG.linear.ev } }), [{ account: "ev", label: "Linear · ev" }]);
+  eq("linear only", sourcesOf({ linear: { team: CFG.linear.team } }), [{ account: "team", label: "Linear · team" }]);
   eq("nothing configured", sourcesOf({}), []);
   eq("config not read yet", sourcesOf(undefined), []);
 });
@@ -428,7 +428,7 @@ await test("board: a move the tracker took shows in its new column, even if the 
 
 // Reached from: Move on one of two cards with the same key in two Linear workspaces.
 await test("board: cards are told apart by login, not only by key", async () => {
-  const [eng12] = parseLinear(JSON.stringify(LINEAR), "ev");
+  const [eng12] = parseLinear(JSON.stringify(LINEAR), "team");
   const twin = { ...eng12, account: "me" };
   store.set("cache", JSON.stringify({ at: 1000, issues: [eng12, twin] }));
   const v = new Kanban();
@@ -478,7 +478,7 @@ await test("board: damaged state and config are reported, not swallowed", async 
 // --- the board as drawn ------------------------------------------------------------------
 const { texts, byId, callsOf } = await import(stubsUrl);
 const BOARD = {
-  jira: CFG.jira, linear: { ev: CFG.linear.ev },
+  jira: CFG.jira, linear: { team: CFG.linear.team },
   projects: { "~/projects/acme/backend": { tracker: "jira", project: "FOC" } },
 };
 async function board(cfg, cache) {
@@ -497,11 +497,11 @@ await test("board: chips show and hide a source's cards, and the count says so",
   const v = await board(BOARD);
   const ids = () => callsOf(v.render(), "id").filter((id) => id.startsWith("c-"));
   eq("all cards", ids().length, 6);
-  eq("chips", ["src-jira", "src-ev"].map((id) => texts(byId(v.render(), id))), [["Jira", "4"], ["Linear · ev", "2"]]);
-  v.toggleSource("ev", cx);
-  eq("ev hidden", ids().every((id) => id.startsWith("c-jira:")), true);
+  eq("chips", ["src-jira", "src-team"].map((id) => texts(byId(v.render(), id))), [["Jira", "4"], ["Linear · team", "2"]]);
+  v.toggleSource("team", cx);
+  eq("team hidden", ids().every((id) => id.startsWith("c-jira:")), true);
   eq("count", header(v).startsWith("4 of 6 issues"), true);
-  eq("kept", store.get("hidden"), '["ev"]');
+  eq("kept", store.get("hidden"), '["team"]');
 });
 
 // Reached from: Alt+I, with the project's folder colored in the Projects tree.
@@ -511,7 +511,7 @@ await test("board: a card takes its folder's color and names folder and repo", a
   const card = byId(v.render(), "c-jira:FOC-149");
   eq("folder › repo", texts(card).includes("work › backend"), true);
   eq("key in the folder color", texts(byId(card, "k-jira:FOC-149")).concat(callsOf(byId(card, "k-jira:FOC-149"), "text_color")), ["FOC-149", "ansi3"]);
-  eq("Linear card, no folder: theme colors", callsOf(byId(v.render(), "k-ev:ENG-12"), "text_color"), ["accent"]);
+  eq("Linear card, no folder: theme colors", callsOf(byId(v.render(), "k-team:ENG-12"), "text_color"), ["accent"]);
   world.shared["projects.folders"] = undefined;
 });
 
@@ -519,9 +519,9 @@ await test("board: a card takes its folder's color and names folder and repo", a
 await test("board: the update time is the oldest source's, so a failing login shows its age", async () => {
   const old = Date.now() - 3 * 3600_000;
   writeFileSync(join(S, "search-fails"), "");
-  const v = await board(BOARD, { fetched: { jira: old, ev: old }, issues: [] });
+  const v = await board(BOARD, { fetched: { jira: old, team: old }, issues: [] });
   rmSync(join(S, "search-fails"));
-  eq("ev fresh, jira kept", [v.fetched.ev > old, v.fetched.jira], [true, old]);
+  eq("team fresh, jira kept", [v.fetched.team > old, v.fetched.jira], [true, old]);
   eq("header", header(v).includes("updated 3h ago"), true);
 });
 

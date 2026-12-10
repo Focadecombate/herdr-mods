@@ -20,8 +20,8 @@ const POLL = 60000;
 
 const EXAMPLE = `{
   "jira": { "site": "acme.atlassian.net", "statuses": { "review": "In review" } },
-  "linear": { "ev": { "headerFile": "~/.config/herdr-app/linear-ev.header" } },
-  "folders": { "work": { "tracker": "jira" }, "ev": { "tracker": "linear", "account": "ev" } },
+  "linear": { "team": { "headerFile": "~/.config/herdr-app/linear-team.header" } },
+  "folders": { "work": { "tracker": "jira" }, "team": { "tracker": "linear", "account": "team" } },
   "projects": { "~/projects/acme/api": { "tracker": "jira", "project": "API" } }
 }`;
 

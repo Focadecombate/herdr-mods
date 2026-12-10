@@ -192,14 +192,14 @@ await test("Clean up all: an item's own repo identity picks teardown.sh", async 
 });
 
 await test("folder color: a swatch sets the folder's color, none clears it", async () => {
-  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "work", path: null }, { id: "f2", name: "ev", path: null }], of: {} };
+  world.shared["projects.folders"] = { folders: [{ id: "f1", name: "work", path: null }, { id: "f2", name: "team", path: null }], of: {} };
   const v = await open({ kind: "folder", folder: "f1" });
   v.setColor("f1", "ansi4");
   eq("set", world.shared["projects.folders"].folders.map((f) => f.color ?? null), ["ansi4", null]);
   eq("closed", world.closed, ["ov"]);
   v.setColor("f1", null);
   eq("cleared", "color" in world.shared["projects.folders"].folders[0], false);
-  eq("other folders untouched", world.shared["projects.folders"].folders[1], { id: "f2", name: "ev", path: null });
+  eq("other folders untouched", world.shared["projects.folders"].folders[1], { id: "f2", name: "team", path: null });
 
   v.setColor("f2", "ansi5");
   const r = await open({ kind: "folder", folder: "f2" });
